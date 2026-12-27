@@ -20,10 +20,8 @@ namespace {
 } // namespace
 Result<void> ExportFileWriter::advance_images()
 {
-    if (index_ == package_.document.images.size()) {
-        phase_ = ExportFilePhase::json;
-        return {};
-    }
+    if (index_ == package_.document.images.size())
+        return begin_json();
     if (!image_) {
         const auto source = package_.document.metadata_owner->image_source(index_);
         if (!source)

@@ -125,6 +125,8 @@ struct ImageImportBudget {
 struct ImageImportState {
     std::vector<std::optional<ImageId>> ids;
     ImageImportBudget budget;
+    std::array<ImageId, 128> recent_images{};
+    std::size_t next_recent_image = 0;
 };
 
 struct ImportedDocumentIds {
@@ -149,6 +151,7 @@ struct ImportState {
     std::optional<MaterialId> default_material;
     std::vector<ModelLoadDiagnostic>& diagnostics;
     std::uint64_t converted_vertices = 0;
+    bool mesh_quantization = false;
 };
 
 struct ImportedTextureView {
@@ -181,8 +184,10 @@ void add_diagnostic(std::vector<ModelLoadDiagnostic>& diagnostics,
                     ModelLoadDiagnosticCategory category, ModelLoadDiagnosticCode code,
                     std::string message, std::optional<std::string> source_context = std::nullopt);
 [[nodiscard]] bool extension_has_full_support(std::string_view extension) noexcept;
+[[nodiscard]] bool has_effective_sheen(const cgltf_material& material) noexcept;
 void add_optional_extension_diagnostic(std::vector<ModelLoadDiagnostic>& diagnostics,
                                        std::string_view extension);
+void add_extension_diagnostics(const cgltf_data& data, bool uses_sheen, ModelLoadReport& report);
 [[nodiscard]] bool supported_primitive_type(cgltf_primitive_type type) noexcept;
 [[nodiscard]] bool texture_failure_can_fallback(ErrorCode code) noexcept;
 [[nodiscard]] bool checked_add(std::uint64_t& total, std::uint64_t value,
@@ -198,6 +203,8 @@ void bounded_deallocate(void* user, void* data) noexcept;
 [[nodiscard]] Result<void> validate_required_extensions(const cgltf_data& data);
 [[nodiscard]] Result<void> validate_buffer_uris(const cgltf_data& data);
 [[nodiscard]] Result<void> decode_document_json_strings(cgltf_data& data);
+[[nodiscard]] Result<std::string_view> node_array(const cgltf_data& data);
+[[nodiscard]] std::optional<Double4x4> source_transform(std::string_view source);
 [[nodiscard]] Result<ModelImageMimeType> mime_from_text(std::string_view mime);
 [[nodiscard]] Result<ImageId> image_for(const cgltf_data& data, const cgltf_image* source,
                                         const std::filesystem::path& gltf_path,

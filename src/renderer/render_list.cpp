@@ -29,6 +29,22 @@ struct FrustumPlane final {
 
 using Frustum = std::array<FrustumPlane, 6>;
 
+[[nodiscard]] Result<PerspectiveCameraDescription>
+render_camera_description(const scene::Storage& scene, EntityId camera)
+{
+    const auto record = scene.entity(camera);
+    if (!record)
+        return record.error();
+    if (!record.value()->camera)
+        return Error{ErrorCode::entity_has_no_camera,
+                     "Viewport rendering requires a perspective camera"};
+    const auto description = *record.value()->camera;
+    if (!scene::valid_camera_description(description))
+        return Error{ErrorCode::invalid_camera_configuration,
+                     "The selected perspective camera configuration is invalid"};
+    return description;
+}
+
 struct RenderEntityContext final {
     EntityId entity;
     Float4x4 model;
@@ -43,11 +59,18 @@ struct RenderListBuildContext final {
     Float3 camera_position;
     Float4x4 view;
     bool frustum_culling_required = true;
+    LightmapMode lightmap_mode = LightmapMode::automatic;
+
+    [[nodiscard]] bool use_baked_pbr() const noexcept
+    {
+        return lightmap_mode == LightmapMode::automatic || lightmap_mode == LightmapMode::baked_pbr;
+    }
 };
 
 [[nodiscard]] Result<CameraFrame>
 make_camera_frame(const scene::Storage& scene_storage, EntityId camera,
-                  const PerspectiveCameraDescription& camera_description, Extent2D extent)
+                  const PerspectiveCameraDescription& camera_description, Extent2D extent,
+                  math::DepthConvention depth)
 {
     const Result<Float4x4> camera_world = scene_storage.world_matrix(camera);
     if (!camera_world) {
@@ -60,9 +83,9 @@ make_camera_frame(const scene::Storage& scene_storage, EntityId camera,
     }
 
     const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
-    const Result<Float4x4> projection =
-        math::perspective_matrix(camera_description.vertical_field_of_view_radians, aspect,
-                                 camera_description.near_plane, camera_description.far_plane);
+    const Result<Float4x4> projection = math::perspective_matrix(
+        camera_description.vertical_field_of_view_radians, aspect, camera_description.near_plane,
+        camera_description.far_plane, depth);
     if (!projection) {
         return projection.error();
     }
@@ -88,13 +111,24 @@ make_camera_frame(const scene::Storage& scene_storage, EntityId camera,
                         matrix.elements[15] + sign * matrix.elements[12U + row]};
 }
 
-[[nodiscard]] Frustum make_frustum(const CameraFrame& camera) noexcept
+[[nodiscard]] Frustum make_frustum(const CameraFrame& camera,
+                                   const PerspectiveCameraDescription& projection,
+                                   math::DepthConvention depth) noexcept
 {
     const Float4x4 view_projection = math::compose_world(camera.projection, camera.view);
-    return {{combined_plane(view_projection, 0U, 1.0F), combined_plane(view_projection, 0U, -1.0F),
-             combined_plane(view_projection, 1U, 1.0F), combined_plane(view_projection, 1U, -1.0F),
-             combined_plane(view_projection, 2U, 1.0F),
-             combined_plane(view_projection, 2U, -1.0F)}};
+    Frustum planes{
+        {combined_plane(view_projection, 0U, 1.0F), combined_plane(view_projection, 0U, -1.0F),
+         combined_plane(view_projection, 1U, 1.0F), combined_plane(view_projection, 1U, -1.0F),
+         combined_plane(view_projection, 2U, 1.0F), combined_plane(view_projection, 2U, -1.0F)}};
+    if (depth == math::DepthConvention::reversed) {
+        // Use the physical depth planes directly so near / (far - near)
+        // does not scale the culling tolerance at the far plane.
+        const auto& view = camera.view.elements;
+        const Float3 backward{view[2], view[6], view[10]};
+        planes[4] = {math::negate(backward), -view[14] - projection.near_plane};
+        planes[5] = {backward, view[14] + projection.far_plane};
+    }
+    return planes;
 }
 
 [[nodiscard]] bool bounds_outside_plane(Bounds3 bounds, const FrustumPlane& plane) noexcept
@@ -189,6 +223,12 @@ struct PrimitiveVisibility {
            (material.metallic_factor < 1 || material.has_metallic_roughness_texture);
 }
 
+[[nodiscard]] bool needs_primitive_bounds(const RenderListBuildContext& build,
+                                          bool optical) noexcept
+{
+    return build.frustum_culling_required || build.clipping.has_clipping() || optical;
+}
+
 [[nodiscard]] Result<void> append_primitive(const RenderListBuildContext& build,
                                             const scene::Storage& scene,
                                             const RenderEntityContext& context,
@@ -198,8 +238,8 @@ struct PrimitiveVisibility {
     if (!scene::primitive_visible_in_filter(scene, build.visibility, context.entity,
                                             primitive_index))
         return {};
-    const Result<scene::RuntimePrimitiveView> primitive =
-        scene.runtime_primitive(context.entity, primitive_index);
+    const Result<scene::RuntimePrimitiveView> primitive = scene.runtime_primitive(
+        context.entity, primitive_index, build.lightmap_mode == LightmapMode::lightmap_only);
     if (!primitive) {
         return primitive.error();
     }
@@ -207,7 +247,7 @@ struct PrimitiveVisibility {
     const bool transmission = has_optical_transmission(material);
     const bool optical = material.alpha_mode == scene::RuntimeAlphaMode::blend || transmission;
     float camera_depth = 0.0F;
-    if (build.frustum_culling_required || build.clipping.has_clipping() || optical) {
+    if (needs_primitive_bounds(build, optical)) {
         const Result<Bounds3> world_bounds =
             scene.primitive_world_bounds(context.entity, primitive_index);
         if (!world_bounds) {
@@ -223,11 +263,12 @@ struct PrimitiveVisibility {
     const auto canonical = scene.document_primitive(context.entity, primitive_index);
     if (!canonical)
         return canonical.error();
-    list.items.push_back(RenderItem{context.entity, primitive.value().mesh, primitive_index,
-                                    context.model, context.normals, context.orientation_reversed,
-                                    primitive.value().material_identity,
-                                    runtime_alpha_mode(primitive.value().material_view.alpha_mode),
-                                    camera_depth, transmission, canonical.value()});
+    list.items.push_back(RenderItem{
+        context.entity, primitive.value().mesh, primitive_index, context.model, context.normals,
+        context.orientation_reversed, primitive.value().material_identity,
+        runtime_alpha_mode(primitive.value().material_view.alpha_mode), camera_depth, transmission,
+        canonical.value(), material.lightmap_intensity.has_value(),
+        material.has_lightmap && build.use_baked_pbr()});
     return {};
 }
 
@@ -262,9 +303,9 @@ struct PrimitiveVisibility {
     return {};
 }
 
-[[nodiscard]] bool is_opaque_item(const RenderItem& item) noexcept
+[[nodiscard]] bool is_opaque_item(const RenderItem& item, bool transmission) noexcept
 {
-    return item.alpha_mode != AlphaMode::blend && !item.transmission_active;
+    return item.alpha_mode != AlphaMode::blend && (!transmission || !item.transmission_active);
 }
 
 [[nodiscard]] bool blended_item_precedes(const RenderItem& left, const RenderItem& right) noexcept
@@ -276,16 +317,17 @@ struct PrimitiveVisibility {
     return left.primitive_index < right.primitive_index;
 }
 
-void order_render_items(RenderList& list)
+void order_render_items(RenderList& list, bool transmission)
 {
-    const auto first_blended =
-        std::find_if_not(list.items.begin(), list.items.end(), is_opaque_item);
+    const auto opaque = [transmission](const RenderItem& item) {
+        return is_opaque_item(item, transmission);
+    };
+    const auto first_blended = std::find_if_not(list.items.begin(), list.items.end(), opaque);
     if (first_blended == list.items.end()) {
         return;
     }
 
-    const auto blended_begin =
-        std::stable_partition(list.items.begin(), list.items.end(), is_opaque_item);
+    const auto blended_begin = std::stable_partition(list.items.begin(), list.items.end(), opaque);
     std::stable_sort(blended_begin, list.items.end(), blended_item_precedes);
 }
 
@@ -313,29 +355,24 @@ Result<RenderList> build_render_list(const scene::Storage& scene_storage, Entity
                                      Extent2D extent, const scene::VisibilityFilter& visibility,
                                      const clipping::ClippingFilter& clipping_filter)
 {
-    const Result<const scene::EntityRecord*> camera_record = scene_storage.entity(camera);
-    if (!camera_record) {
-        return camera_record.error();
-    }
+    return build_render_list(
+        scene_storage, camera, extent,
+        RenderListFilters{std::span<const scene::VisibilityFilter, 1>{&visibility, 1U},
+                          std::span<const clipping::ClippingFilter, 1>{&clipping_filter, 1U}});
+}
 
-    const std::optional<PerspectiveCameraDescription>& camera_component =
-        camera_record.value()->camera;
-    if (!camera_component.has_value()) {
-        return Error{ErrorCode::entity_has_no_camera,
-                     "Viewport rendering requires an entity with a perspective camera"};
-    }
-
-    const PerspectiveCameraDescription& camera_description = *camera_component;
-    if (!scene::valid_camera_description(camera_description)) {
-        return Error{ErrorCode::invalid_camera_configuration,
-                     "The selected perspective camera configuration is invalid"};
-    }
+Result<RenderList> build_render_list(const scene::Storage& scene_storage, EntityId camera,
+                                     Extent2D extent, const RenderListFilters& filters)
+{
+    const auto camera_description = render_camera_description(scene_storage, camera);
+    if (!camera_description)
+        return camera_description.error();
     if (extent.width == 0 || extent.height == 0) {
         return RenderList{};
     }
 
-    const Result<CameraFrame> camera_frame =
-        make_camera_frame(scene_storage, camera, camera_description, extent);
+    const Result<CameraFrame> camera_frame = make_camera_frame(
+        scene_storage, camera, camera_description.value(), extent, filters.depth_convention);
     if (!camera_frame) {
         return camera_frame.error();
     }
@@ -344,14 +381,18 @@ Result<RenderList> build_render_list(const scene::Storage& scene_storage, Entity
     list.view_matrix = camera_frame.value().view;
     list.projection_matrix = camera_frame.value().projection;
     list.camera_world_position = camera_frame.value().position;
-    const Frustum frustum = make_frustum(camera_frame.value());
+    list.camera_near_plane = camera_description.value().near_plane;
+    list.depth_convention = filters.depth_convention;
+    const Frustum frustum =
+        make_frustum(camera_frame.value(), camera_description.value(), list.depth_convention);
     const bool frustum_culling_required =
         requires_primitive_frustum_culling(scene_storage, frustum);
-    const RenderListBuildContext build{visibility,       clipping_filter,
-                                       frustum,          list.camera_world_position,
-                                       list.view_matrix, frustum_culling_required};
+    const RenderListBuildContext build{
+        filters.visibility.front(), filters.clipping.front(), frustum,
+        list.camera_world_position, list.view_matrix,         frustum_culling_required,
+        filters.lightmap_mode};
     for (const std::optional<scene::EntityRecord>& record : scene_storage.entities()) {
-        if (!record_is_renderable(scene_storage, visibility, record)) {
+        if (!record_is_renderable(scene_storage, filters.visibility.front(), record)) {
             continue;
         }
         Result<void> appended = append_entity(build, scene_storage, *record, list);
@@ -360,7 +401,8 @@ Result<RenderList> build_render_list(const scene::Storage& scene_storage, Entity
         }
     }
 
-    order_render_items(list);
+    if (!filters.opaque_surfaces)
+        order_render_items(list, filters.transmission);
     return list;
 }
 

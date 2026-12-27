@@ -19,8 +19,13 @@ struct BasicLighting {
     Float3 direction{-0.5F, -1.0F, -0.3F};
     Color4 color{1.0F, 1.0F, 1.0F, 1.0F};
     float ambient_intensity = 0.0F;
-    float diffuse_intensity = 2.0F;
+    float diffuse_intensity = 3.0F;
+    bool operator==(const BasicLighting&) const = default;
 };
+
+// Built-in image-based lighting used by the standard PBR shading mode.
+enum class EnvironmentPreset : std::uint8_t { palace, studio, interior };
+inline constexpr EnvironmentPreset default_environment_preset = EnvironmentPreset::interior;
 
 enum class ToneMappingMode : std::uint8_t {
     none,
@@ -28,23 +33,101 @@ enum class ToneMappingMode : std::uint8_t {
     standard,
 };
 
+// Standard PBR uses baked irradiance only on surfaces with a usable binding.
+// Realtime restores the ordinary PBR material including its occlusion map.
+// Baked PBR keeps the material's optical response and environment reflections
+// while using the baked irradiance as its only diffuse lighting.
+enum class LightmapMode : std::uint8_t { automatic, realtime, lightmap_only, baked_pbr };
+
 struct EnvironmentLighting {
-    float intensity = 2.0F;
+    float intensity = 1.35F;
     float rotation_radians = 0.0F;
+    // PBR contact shading of indirect diffuse light, in [0, 1]. Zero bypasses SSAO.
+    float screen_space_ao_strength = 0.35F;
+    LightmapMode lightmap_mode = LightmapMode::automatic;
+    // Multiplier [0, 4] on the authored irradiance scale.
+    float lightmap_intensity = 1.0F;
+    // Relative to display exposure, in stops [-16, 16]. Only affects baked surfaces.
+    float lightmap_exposure_ev = 0.0F;
 
     bool operator==(const EnvironmentLighting&) const = default;
+};
+
+enum class BackgroundDisplayMode : std::uint8_t {
+    scene, // Exposure and tone mapping also affect the background (legacy default).
+    fixed, // Composite the linear background after foreground exposure/tone mapping.
 };
 
 struct DisplayTransform {
     float exposure_ev = 0.0F;
     ToneMappingMode tone_mapping = ToneMappingMode::standard;
+    BackgroundDisplayMode background_mode = BackgroundDisplayMode::scene;
 
     bool operator==(const DisplayTransform&) const = default;
 };
 
 enum class RenderShadingMode : std::uint8_t {
-    standard,
-    unlit,
+    standard = 0,
+    unlit = 1,
+    textured = 2,
+    solid = 3,
+    wireframe = 4,
+    normals = 5,
+    face_orientation = 6,
+    uv_checker = 7,
+};
+
+enum class SurfaceColorSource : std::uint8_t { uniform, material_factor, object, mesh, material };
+enum class NormalSpace : std::uint8_t { world, view };
+enum class SurfaceNormals : std::uint8_t { smooth, face };
+struct SurfaceStyleOptions {
+    SurfaceColorSource color_source = SurfaceColorSource::uniform;
+    SurfaceNormals normals = SurfaceNormals::smooth;
+    // Linear RGB, matching the existing render color contract. Inspection is opaque.
+    Color4 color{0.55F, 0.58F, 0.62F, 1.0F};
+    bool camera_relative_light = true;
+    bool operator==(const SurfaceStyleOptions&) const = default;
+};
+struct OrientationStyleOptions {
+    Color4 front{.045F, .32F, .9F, 1};
+    Color4 back{1, .22F, .16F, 1};
+    bool operator==(const OrientationStyleOptions&) const = default;
+};
+enum class CheckerCoordinates : std::uint8_t { uv0, uv1, base_color_mapping };
+struct CheckerStyleOptions {
+    CheckerCoordinates coordinates = CheckerCoordinates::uv0;
+    float frequency = 8;
+    Color4 light{.8F, .8F, .8F, 1};
+    Color4 dark{.06F, .06F, .06F, 1};
+    Color4 missing{1, .02F, .35F, 1};
+    bool axes = true;
+    bool operator==(const CheckerStyleOptions&) const = default;
+};
+struct WireframeStyleOptions {
+    bool enabled = false;
+    Color4 color{.012F, .015F, .02F, 1};
+    // Width in render-target pixels. Application logical pixels require conversion.
+    float width_pixels = 1.25F;
+    float opacity = 1;
+    bool show_hidden_edges = false;
+    float hidden_opacity = .15F;
+    // Smoothly suppress edges on triangles smaller than their useful screen footprint.
+    bool density_fading = false;
+    bool operator==(const WireframeStyleOptions&) const = default;
+};
+struct RenderStyleOptions {
+    SurfaceStyleOptions surface;
+    NormalSpace normal_space = NormalSpace::world;
+    OrientationStyleOptions orientation;
+    CheckerStyleOptions checker;
+    WireframeStyleOptions wireframe;
+    struct MaterialInspection {
+        bool textures = true;
+        bool vertex_colors = true;
+        bool normal_mapping = false;
+        bool operator==(const MaterialInspection&) const = default;
+    } material;
+    bool operator==(const RenderStyleOptions&) const = default;
 };
 
 struct RenderStatistics {
@@ -96,6 +179,7 @@ struct RenderStatistics {
     // Current render work and viewport-owned RGBA16F mip-chain residency.
     std::uint64_t transmission_scene_copies = 0;
     std::uint64_t estimated_resident_transmission_bytes = 0;
+    std::uint64_t estimated_resident_ao_bytes = 0;
 
     bool operator==(const RenderStatistics&) const = default;
 };
@@ -122,6 +206,9 @@ struct ViewportRenderOptions {
     std::span<const OverlayLineSegment> overlay_lines;
     std::span<const OverlayPointMarker> overlay_markers;
     RenderShadingMode shading_mode = RenderShadingMode::standard;
+    // Applies to selected entity roots and their renderable subtree union.
+    std::optional<SelectionHighlight> entity_selection_highlight;
+    RenderStyleOptions style;
 
     [[nodiscard]] bool operator==(const ViewportRenderOptions& other) const noexcept
     {
@@ -130,7 +217,9 @@ struct ViewportRenderOptions {
                overlay_lines.size() == other.overlay_lines.size() &&
                overlay_markers.data() == other.overlay_markers.data() &&
                overlay_markers.size() == other.overlay_markers.size() &&
-               shading_mode == other.shading_mode;
+               shading_mode == other.shading_mode &&
+               entity_selection_highlight == other.entity_selection_highlight &&
+               style == other.style;
     }
 };
 

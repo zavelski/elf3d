@@ -2,8 +2,12 @@
 
 #include <math/glm_helpers.h>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
 #include <optional>
+#include <span>
 namespace elf3d::math {
 namespace {
 
@@ -54,6 +58,16 @@ struct LinearInverse final {
 }
 
 constexpr float homogeneous_weight_epsilon = 0.000001F;
+
+[[nodiscard]] bool valid_perspective_parameters(float fov, float aspect, float near_plane,
+                                                float far_plane) noexcept
+{
+    constexpr float pi = 3.14159265358979323846F;
+    const std::array values{fov, aspect, near_plane, far_plane};
+    return std::all_of(values.begin(), values.end(),
+                       [](float value) { return std::isfinite(value); }) &&
+           fov > 0.0F && fov < pi && aspect > 0.0F && near_plane > 0.0F && far_plane > near_plane;
+}
 
 [[nodiscard]] bool valid_projection_input(Extent2D extent, Float3 world_position) noexcept
 {
@@ -227,6 +241,78 @@ bool is_valid_affine_matrix(const Float4x4& matrix) noexcept
     return invert_linear(Matrix3{native}).has_value();
 }
 
+bool is_valid_affine_matrix(const Double4x4& matrix) noexcept
+{
+    const auto& m = matrix.elements;
+    constexpr double tolerance = 1e-5;
+    if (!std::all_of(m.begin(), m.end(), [](double v) { return std::isfinite(v); }) ||
+        std::abs(m[3]) > tolerance || std::abs(m[7]) > tolerance || std::abs(m[11]) > tolerance ||
+        std::abs(m[15] - 1) > tolerance)
+        return false;
+
+    const glm::dmat3 basis{glm::make_mat4(m.data())};
+    double magnitude = 0;
+    for (const double value : std::span<const double, 9>{glm::value_ptr(basis), 9})
+        magnitude = std::max(magnitude, std::abs(value));
+    if (magnitude == 0)
+        return false;
+    const glm::dmat3 normalized = basis / magnitude;
+    if (glm::determinant(normalized) == 0)
+        return false;
+    const glm::dmat3 inverse = glm::inverse(normalized) / magnitude;
+    const std::span<const double, 9> values{glm::value_ptr(inverse), 9};
+    return std::all_of(values.begin(), values.end(), [](double v) { return std::isfinite(v); });
+}
+
+Double4x4 compose_world(const Double4x4& parent, const Double4x4& local) noexcept
+{
+    const auto world =
+        glm::make_mat4(parent.elements.data()) * glm::make_mat4(local.elements.data());
+    Double4x4 result;
+    std::copy_n(glm::value_ptr(world), result.elements.size(), result.elements.begin());
+    return result;
+}
+
+Double4x4 node_matrix(const std::array<double, 3>& translation,
+                      const std::array<double, 4>& rotation,
+                      const std::array<double, 3>& scale) noexcept
+{
+    // glTF quaternions store x, y, z, w. Scale the rotation columns (T * R * S).
+    const glm::dquat q{rotation[3], rotation[0], rotation[1], rotation[2]};
+    const auto basis = glm::mat3_cast(q);
+    Double4x4 result;
+    for (std::size_t column = 0; column < 3; ++column) {
+        for (std::size_t row = 0; row < 3; ++row)
+            result.elements[column * 4 + row] =
+                basis[static_cast<int>(column)][static_cast<int>(row)] * scale[column];
+        result.elements[12 + column] = translation[column];
+    }
+    return result;
+}
+
+Double4x4 node_matrix(const Transform& transform) noexcept
+{
+    const auto& t = transform.translation;
+    const auto& r = transform.rotation;
+    const auto& s = transform.scale;
+    const auto q = glm::normalize(glm::dquat{r.w, r.x, r.y, r.z});
+    return node_matrix({t.x, t.y, t.z}, {q.x, q.y, q.z, q.w}, {s.x, s.y, s.z});
+}
+
+Result<Float4x4> render_matrix(const Double4x4& matrix) noexcept
+{
+    Float4x4 result;
+    for (std::size_t index = 0; index < matrix.elements.size(); ++index) {
+        const double value = matrix.elements[index];
+        if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max())
+            return Error{ErrorCode::invalid_transform_matrix, "Transform exceeds display range"};
+        result.elements[index] = static_cast<float>(value);
+    }
+    if (!is_valid_affine_matrix(result))
+        return Error{ErrorCode::invalid_transform_matrix, "Invalid transform at display precision"};
+    return result;
+}
+
 Transform normalized_transform(const Transform& transform) noexcept
 {
     Transform result = transform;
@@ -293,18 +379,27 @@ Result<Float4x4> camera_view_matrix(const Float4x4& camera_world) noexcept
 }
 
 Result<Float4x4> perspective_matrix(float vertical_field_of_view_radians, float aspect_ratio,
-                                    float near_plane, float far_plane) noexcept
+                                    float near_plane, float far_plane,
+                                    DepthConvention depth) noexcept
 {
-    constexpr float pi = 3.14159265358979323846F;
-
-    if (!std::isfinite(vertical_field_of_view_radians) || !std::isfinite(aspect_ratio) ||
-        !std::isfinite(near_plane) || !std::isfinite(far_plane) ||
-        vertical_field_of_view_radians <= 0.0F || vertical_field_of_view_radians >= pi ||
-        aspect_ratio <= 0.0F || near_plane <= 0.0F || far_plane <= near_plane) {
+    if (!valid_perspective_parameters(vertical_field_of_view_radians, aspect_ratio, near_plane,
+                                      far_plane)) {
         return Error{ErrorCode::invalid_camera_configuration,
                      "Perspective projection requires finite field of view, aspect, and planes"};
     }
 
+    if (depth == DepthConvention::reversed) {
+        const double range = static_cast<double>(far_plane) - near_plane;
+        const double y_scale =
+            1.0 / std::tan(static_cast<double>(vertical_field_of_view_radians) / 2.0);
+        Matrix4 projection{0.0F};
+        projection[0][0] = static_cast<float>(y_scale / aspect_ratio);
+        projection[1][1] = static_cast<float>(y_scale);
+        projection[2][2] = static_cast<float>(near_plane / range);
+        projection[2][3] = -1.0F;
+        projection[3][2] = static_cast<float>(static_cast<double>(far_plane) * near_plane / range);
+        return to_float4x4(projection);
+    }
     return to_float4x4(
         glm::perspectiveRH_NO(vertical_field_of_view_radians, aspect_ratio, near_plane, far_plane));
 }
@@ -415,6 +510,33 @@ Result<Float3> unproject_viewport_point(const Float4x4& view, const Float4x4& pr
         return Error{ErrorCode::projection_failed, "The unprojected viewport point is not finite"};
     }
     return result;
+}
+
+Result<Float3> unproject_reversed_viewport_point(const Float4x4& view, const Float4x4& projection,
+                                                 Extent2D extent, Float2 position_pixels,
+                                                 float depth) noexcept
+{
+    if (!valid_unprojection_input(extent, position_pixels, depth)) {
+        return Error{ErrorCode::invalid_viewport_position,
+                     "Viewport unprojection requires finite coordinates inside a nonzero extent"};
+    }
+    const double x = 2.0 * (static_cast<double>(position_pixels.x) + 0.5) / extent.width - 1.0;
+    const double y = 1.0 - 2.0 * (static_cast<double>(position_pixels.y) + 0.5) / extent.height;
+    const glm::dmat4 camera_view{to_matrix(view)};
+    const glm::dmat4 camera_projection{to_matrix(projection)};
+    const glm::dvec4 world = glm::inverse(camera_view) *
+                             (glm::inverse(camera_projection) * glm::dvec4{x, y, depth, 1.0});
+    if (!std::isfinite(world.w) || world.w == 0.0) {
+        return Error{ErrorCode::projection_failed,
+                     "The unprojected viewport point has invalid homogeneous weight"};
+    }
+    const glm::dvec3 position = glm::dvec3{world} / world.w;
+    constexpr double limit = std::numeric_limits<float>::max();
+    if (!(std::abs(position.x) <= limit && std::abs(position.y) <= limit &&
+          std::abs(position.z) <= limit)) {
+        return Error{ErrorCode::projection_failed, "The unprojected viewport point is not finite"};
+    }
+    return to_float3(Vector3{position});
 }
 
 float distance(Float3 left, Float3 right) noexcept

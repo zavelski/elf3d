@@ -47,11 +47,20 @@ using Phase = graphics::TexturePreparationPhase;
         return GL_RGBA8;
     case graphics::TextureFormat::rgba8_srgb:
         return GL_SRGB8_ALPHA8;
+    case graphics::TextureFormat::rgba16_unorm:
+        return GL_RGBA16;
     case graphics::TextureFormat::rgba16_float:
         return GL_RGBA16F;
     }
     return GL_RGBA8;
 }
+[[nodiscard]] GLenum pixel_type(graphics::TextureFormat format) noexcept
+{
+    if (format == graphics::TextureFormat::rgba16_unorm)
+        return GL_UNSIGNED_SHORT;
+    return format == graphics::TextureFormat::rgba16_float ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
+}
+
 [[nodiscard]] std::uint32_t call_limit(Phase phase) noexcept
 {
     if (phase == Phase::storage || phase == Phase::pixels)
@@ -187,8 +196,7 @@ void OpenGLTexturePreparation::image_storage() noexcept
 {
     TextureBinding binding{GL_TEXTURE_2D, texture_->texture};
     PixelUnpack unpack;
-    const GLenum type =
-        storage_.format == graphics::TextureFormat::rgba16_float ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
+    const GLenum type = pixel_type(storage_.format);
     // Extents were checked against GLsizei and the cached device size limit.
     glTexImage2D(GL_TEXTURE_2D, 0, internal_format(storage_.format),
                  static_cast<GLsizei>(storage_.extent.width),
@@ -212,8 +220,7 @@ void OpenGLTexturePreparation::upload(const graphics::TextureUploadRequest& requ
 {
     TextureBinding binding{GL_TEXTURE_2D, texture_->texture};
     PixelUnpack unpack;
-    const GLenum type =
-        storage_.format == graphics::TextureFormat::rgba16_float ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
+    const GLenum type = pixel_type(storage_.format);
     glTexSubImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(request.x), static_cast<GLint>(request.y),
                     static_cast<GLsizei>(request.extent.width),
                     static_cast<GLsizei>(request.extent.height), GL_RGBA, type,

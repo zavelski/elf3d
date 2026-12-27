@@ -1,5 +1,6 @@
 #include "viewer_viewport.hpp"
 #include "viewer_browser.hpp"
+#include "viewer_color.hpp"
 #include "viewer_graphics.hpp"
 #include "viewer_input_math.hpp"
 
@@ -142,16 +143,21 @@ viewport_input_from_framework(const ViewerFrameContext& state, const InputSnapsh
     input.pointer_delta_pixels = region.pointer_delta_pixels;
     input.wheel_delta = region.wheel_delta;
     input.pointer_hovered = region.hovered;
-    input.region_focused = region.focused || region.pointer_captured;
-    input.orbit_down = region.buttons[static_cast<std::size_t>(InputButton::left)].down;
-    input.pan_down = region.buttons[static_cast<std::size_t>(InputButton::middle)].down;
-    input.zoom_down = region.buttons[static_cast<std::size_t>(InputButton::right)].down;
+    input.region_focused = region.eligible;
+    // Hover admits keyboard motion. A pointer gesture must still start in the view.
+    if (region.focused || region.pointer_captured) {
+        input.orbit_down = region.buttons[static_cast<std::size_t>(InputButton::left)].down;
+        input.pan_down = region.buttons[static_cast<std::size_t>(InputButton::middle)].down;
+        input.zoom_down = region.buttons[static_cast<std::size_t>(InputButton::right)].down;
+    }
     input.pan_modifier_down = snapshot.key(InputKey::x).down;
     input.zoom_modifier_down = snapshot.key(InputKey::z).down;
-    if (!snapshot.text_input_owned) {
+    if (!snapshot.text_input_owned && (region.hovered || region.pointer_captured) &&
+        !snapshot.modifiers.control && !snapshot.modifiers.alt && !snapshot.modifiers.super) {
         input.eye_orbit_modifier_down = snapshot.key(InputKey::space).down;
         input.move_forward_down = snapshot.key(InputKey::w).down;
-        input.move_backward_down = snapshot.key(InputKey::s).down;
+        input.move_backward_down =
+            snapshot.key(InputKey::s).down && !state.interaction.s_shortcut_held;
         input.view_left_down = snapshot.key(InputKey::a).down;
         input.view_right_down = snapshot.key(InputKey::d).down;
         input.world_down_down = snapshot.key(InputKey::q).down;
@@ -173,7 +179,13 @@ bool color_control(const char* label, std::array<float, 4>& rgba)
     ImGui::TextUnformatted(label);
     ImGui::SameLine();
     ImGui::SetNextItemWidth(std::max(72.0F, ImGui::GetContentRegionAvail().x));
-    const bool changed = ImGui::ColorEdit4("##value", rgba.data(), ImGuiColorEditFlags_NoInputs);
+    const auto color = display_color({rgba[0], rgba[1], rgba[2], rgba[3]});
+    std::array<float, 4> encoded{color.red, color.green, color.blue, color.alpha};
+    const bool changed = ImGui::ColorEdit4("##value", encoded.data(), ImGuiColorEditFlags_NoInputs);
+    if (changed) {
+        const auto linear = linear_color({encoded[0], encoded[1], encoded[2], encoded[3]});
+        rgba = {linear.red, linear.green, linear.blue, linear.alpha};
+    }
     ImGui::PopID();
     return changed;
 }
@@ -241,7 +253,7 @@ void draw_viewport_error_overlay(const std::string& error, ImVec2 image_min, ImV
         return;
     }
 
-    const std::string message = std::string{"Viewport error: "} + error;
+    const std::string& message = error;
     const float wrap_width = std::max(96.0F, std::min(area_size.x - 24.0F, 520.0F));
     const ImVec2 text_size = ImGui::CalcTextSize(message.c_str(), nullptr, false, wrap_width);
     const ImVec2 overlay_min{image_min.x + 8.0F, image_min.y + 8.0F};
@@ -264,12 +276,17 @@ struct ViewportCanvas {
 void deactivate_3d_view(const ViewPanelContext& context)
 {
     context.interaction_region = {};
+    context.viewport.cancel_interaction();
+    if (context.state.rendering.presentation != ViewerViewPresentation::live) {
+        // Hidden/minimized transition frames still own the last displayed image.
+        return;
+    }
     context.state.rendering.view_dimensions = {};
     context.state.rendering.render_target_dimensions = {};
     context.state.rendering.framebuffer_valid = false;
     context.state.rendering.statistics = {};
     context.state.rendering.retained_viewport_frame.reset();
-    context.viewport.cancel_interaction();
+    context.state.rendering.has_presented_image = false;
     const elf3d::Result<void> result = context.viewport.resize({});
     if (!result) {
         set_viewport_error(context.state, result.error());
@@ -391,6 +408,12 @@ void synchronize_navigation_capture(const ViewPanelContext& context, Interaction
     }
 }
 
+[[nodiscard]] bool camera_changed(const Result<Float4x4>& before,
+                                  const Result<Float4x4>& after) noexcept
+{
+    return before && after && before.value() != after.value();
+}
+
 void update_viewport_input(const ViewPanelContext& context, const ViewportCanvas& canvas)
 {
     const Result<InteractionRegionInput> routed = routed_viewport_input(context, canvas);
@@ -421,13 +444,12 @@ void update_viewport_input(const ViewPanelContext& context, const ViewportCanvas
     const std::optional<elf3d::NavigationSnapshot> after = context.viewport.navigation_snapshot();
     const bool navigation_captured = after.has_value() && after->is_pointer_captured;
     const auto camera_after = context.scene.scene->local_matrix(context.scene.camera);
-    const bool camera_moved =
-        camera_before && camera_after && camera_before.value() != camera_after.value();
+    const bool camera_moved = camera_changed(camera_before, camera_after);
     context.state.interaction.navigation_active = navigation_captured || camera_moved;
     const Result<void> tool_result = context.tools.update(
-        ToolUpdateContext{*context.scene.scene, context.viewport, context.scene.camera,
-                          routed.value(), context.application.input().modifiers,
-                          navigation_captured, context.selection_changes_allowed});
+        *context.scene.scene, context.viewport,
+        ToolUpdateInput{context.scene.camera, routed.value(), context.application.input().modifiers,
+                        navigation_captured, context.selection_changes_allowed, camera_moved});
     if (!tool_result) {
         set_viewport_error(context.state, tool_result.error());
         return;
@@ -450,35 +472,58 @@ void present_viewport_texture(const ViewPanelContext& context, const ViewportCan
                            MeasurementLabelArea{canvas.image_min, canvas.area_size});
 }
 
-void render_3d_view(const ViewPanelContext& context, const ViewportCanvas& canvas)
+Result<void> resolve_view_selection(const ViewPanelContext& context)
 {
     const auto& index = context.state.hierarchy.browser.index;
-    if (index.ready()) {
-        const auto resolved = context.tools.selection().resolve_browser_resources(
-            *context.scene.scene, context.viewport, index);
-        if (!resolved) {
-            set_viewport_error(context.state, resolved.error());
-            return;
-        }
+    if (!index.ready() &&
+        context.tools.selection().browser_domain() != BrowserSelectionDomain::objects)
+        return {};
+    return context.tools.selection().resolve_browser_selection(*context.scene.scene,
+                                                               context.viewport, index);
+}
+
+void render_3d_view(const ViewPanelContext& context, const ViewportCanvas& canvas)
+{
+    if (const auto resolved = resolve_view_selection(context); !resolved) {
+        set_viewport_error(context.state, resolved.error());
+        return;
     }
     context.viewport.set_clear_color(elf3d::Color4{
         context.state.rendering.clear_color[0], context.state.rendering.clear_color[1],
         context.state.rendering.clear_color[2], context.state.rendering.clear_color[3]});
     context.viewport.set_basic_lighting(context.state.rendering.lighting);
-    context.viewport.set_environment_lighting(context.state.rendering.environment_lighting);
-    context.viewport.set_display_transform(context.state.rendering.display_transform);
+    context.viewport.set_environment_lighting(effective_view_environment(
+        context.state.rendering, context.scene.source_statistics.lightmapped_primitives));
+    context.viewport.set_environment_preset(context.state.rendering.environment_preset);
+    apply_view_display_transform(context.state.rendering, context.viewport);
     context.viewport.set_render_shading_mode(context.state.rendering.shading_mode);
+    const auto& settings =
+        context.state.rendering.visualization
+            .presets[static_cast<std::size_t>(context.state.rendering.visualization.active)];
+    const float ui_scale =
+        context.state.presentation.applied_appearance.value_or(ViewerAppearance{})
+            .ui_scale_percent /
+        100.F;
+    const auto style = effective_visualization_style(
+        settings, {canvas.area_size.x, canvas.area_size.y}, context.viewport.extent(), ui_scale);
+    if (const auto updated = context.viewport.set_render_style(style); !updated) {
+        set_viewport_error(context.state, updated.error());
+        return;
+    }
     context.viewport.set_backface_culling_enabled(context.state.rendering.backface_culling_enabled);
     const RetainedViewportFrameKey key =
         viewport_frame_key(context.state, context.scene, context.viewport, context.tools);
     if (viewport_frame_render_required(context.state, key, context.viewport)) {
         ViewportRenderOptions options;
         options.shading_mode = context.state.rendering.shading_mode;
+        options.style = style;
         options.highlight = context.tools.selection().render_feedback(context.viewport);
         const auto selection_settings = context.tools.selection().settings();
-        if (context.tools.selection().enabled())
+        if (context.tools.selection().enabled()) {
             options.primitive_highlight = SelectionHighlight{selection_settings.highlight_color,
                                                              selection_settings.highlight_strength};
+            options.entity_selection_highlight = options.primitive_highlight;
+        }
         const Result<MeasurementOverlay> measurement_overlay =
             context.tools.measurement().overlay(*context.scene.scene, context.viewport);
         if (!measurement_overlay) {
@@ -499,6 +544,8 @@ void render_3d_view(const ViewPanelContext& context, const ViewportCanvas& canva
         }
         context.state.rendering.retained_viewport_frame = key;
         context.state.rendering.viewport_rendered_this_frame = true;
+        if (context.state.rendering.presentation == ViewerViewPresentation::holding)
+            context.state.rendering.presentation = ViewerViewPresentation::first_frame;
         ++context.state.performance.rendered_3d_frame_count;
     } else {
         ++context.state.performance.reused_3d_frame_count;
@@ -507,9 +554,39 @@ void render_3d_view(const ViewPanelContext& context, const ViewportCanvas& canva
     present_viewport_texture(context, canvas);
 }
 
+void draw_previous_view(const ViewPanelContext& context, const ViewportCanvas& canvas)
+{
+    context.viewport.cancel_interaction();
+    if (!canvas.has_area)
+        return;
+    if (context.state.rendering.has_presented_image && context.viewport.framebuffer_valid()) {
+        const auto extent = context.viewport.extent();
+        const float scale = std::min(canvas.area_size.x / static_cast<float>(extent.width),
+                                     canvas.area_size.y / static_cast<float>(extent.height));
+        const Float2 size{static_cast<float>(extent.width) * scale,
+                          static_cast<float>(extent.height) * scale};
+        const Float2 origin{canvas.image_min.x + (canvas.area_size.x - size.x) * 0.5F,
+                            canvas.image_min.y + (canvas.area_size.y - size.y) * 0.5F};
+        const auto drawn = context.application.draw_viewport_image(context.viewport, origin, size);
+        if (!drawn)
+            set_viewport_error(context.state, drawn.error());
+    } else {
+        ImGui::SetCursorScreenPos(canvas.image_min);
+        ImGui::TextUnformatted("Preparing scene graphics...");
+    }
+    draw_viewport_error_overlay(context.state.rendering.previous_view_notice, canvas.image_min,
+                                canvas.area_size);
+}
+
 void draw_3d_view_content(const ViewPanelContext& context)
 {
     const ViewportCanvas canvas = begin_viewport_canvas(context.state);
+    if (context.state.rendering.presentation == ViewerViewPresentation::holding &&
+        (!viewer_scene_graphics_ready(context.state.rendering, context.scene) ||
+         !context.scene.is_imported() || !context.state.rendering.previous_view_notice.empty())) {
+        draw_previous_view(context, canvas);
+        return;
+    }
     if (!viewer_scene_graphics_ready(context.state.rendering, context.scene)) {
         deactivate_3d_view(context);
         ImGui::TextUnformatted(context.state.rendering.graphics_error
@@ -519,7 +596,8 @@ void draw_3d_view_content(const ViewPanelContext& context)
     }
     if (resize_3d_view(context, canvas)) {
         reset_view_camera_if_needed(context);
-        update_viewport_input(context, canvas);
+        if (context.state.rendering.presentation == ViewerViewPresentation::live)
+            update_viewport_input(context, canvas);
         render_3d_view(context, canvas);
     }
     if (!context.state.notifications.viewport_error.empty()) {
@@ -540,7 +618,7 @@ void build_3d_view(const ViewPanelContext& context)
     constexpr ImGuiWindowFlags flags =
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0.0F, 0.0F});
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.94F, 0.94F, 0.94F, 1.0F});
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{1.0F, 1.0F, 1.0F, 1.0F});
     const std::string window_title = viewport_window_title(context.scene);
     const bool visible = begin_panel_window(window_title.c_str(), &context.state.shell.show_3d_view,
                                             context.state.presentation.panel_title_font, flags);

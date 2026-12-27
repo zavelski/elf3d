@@ -19,6 +19,7 @@ struct MaterialTextures {
     std::optional<std::uint32_t> normal;
     std::optional<std::uint32_t> occlusion;
     std::optional<std::uint32_t> emissive;
+    std::optional<std::uint32_t> lightmap;
     std::optional<std::uint32_t> thickness;
     std::optional<std::uint32_t> specular, specular_color, transmission, clearcoat,
         clearcoat_roughness, clearcoat_normal;
@@ -41,12 +42,13 @@ struct MaterialTextures {
 [[nodiscard]] Result<MaterialTextures>
 collect_material_textures(const ExportData& document, const ModelMaterialDescription& material)
 {
-    const std::array<TextureId, material_texture_slot_count> ids{
+    const std::array<TextureId, material_texture_slot_count + 1> ids{
         material.base_color_texture,
         material.metallic_roughness_texture,
         material.normal_texture,
         material.occlusion_texture,
         material.emissive_texture,
+        material.lightmap ? material.lightmap->texture : TextureId{},
         material.specular_texture,
         material.specular_color_texture,
         material.transmission ? material.transmission->texture : TextureId{},
@@ -55,12 +57,13 @@ collect_material_textures(const ExportData& document, const ModelMaterialDescrip
         material.clearcoat ? material.clearcoat->roughness_texture : TextureId{},
         material.clearcoat ? material.clearcoat->normal_texture : TextureId{}};
     MaterialTextures result;
-    const std::array<std::optional<std::uint32_t>*, material_texture_slot_count> destinations{
+    const std::array<std::optional<std::uint32_t>*, material_texture_slot_count + 1> destinations{
         &result.base,
         &result.metallic_roughness,
         &result.normal,
         &result.occlusion,
         &result.emissive,
+        &result.lightmap,
         &result.specular,
         &result.specular_color,
         &result.transmission,
@@ -264,7 +267,8 @@ void append_optical_extensions(std::string& output, bool& first,
 {
     return material.unlit || material.ior != 1.5F || material.emissive_strength != 1.0F ||
            has_specular_extension(material) || material.volume.has_value() ||
-           material.transmission.has_value() || material.clearcoat.has_value();
+           material.transmission.has_value() || material.clearcoat.has_value() ||
+           material.lightmap.has_value();
 }
 
 void append_material_extensions(std::string& output, const ModelMaterialDescription& material,
@@ -279,6 +283,15 @@ void append_material_extensions(std::string& output, const ModelMaterialDescript
     bool first = true;
     std::vector<std::string_view> emitted;
     emitted.reserve(metadata.extensions.size() + 4U);
+    if (material.lightmap && textures.lightmap &&
+        begin_extension_member(output, first, emitted, "KHR_lightmap")) {
+        output.append("{\"lightmapTexture\":");
+        append_texture_info(output, *textures.lightmap,
+                            TextureMapping{material.lightmap->texcoord_set, {}});
+        output.append(",\"intensity\":");
+        append_float(output, material.lightmap->intensity);
+        output.push_back('}');
+    }
     append_standard_material_extensions(output, first, emitted, material);
     append_specular_extension(output, first, emitted, material, textures);
     append_optical_extensions(output, first, emitted, material, textures);

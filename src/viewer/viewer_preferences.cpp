@@ -3,6 +3,7 @@
 #include "viewer_browser_directory.hpp"
 #include "viewer_preferences_store.hpp"
 #include "viewer_scene_session.hpp"
+#include "viewer_visualization_legacy.h"
 
 #include <algorithm>
 #include <charconv>
@@ -71,7 +72,7 @@ void push_unique_directory(std::vector<std::filesystem::path>& directories,
     if (base.has_value()) {
         Result<std::filesystem::path> converted = path_from_utf8(*base);
         if (converted) {
-            return converted.value() / "Elf3D" / "viewer-state.ini";
+            return converted.value() / "Elf3D" / "viewer-settings.ini";
         }
     }
 #elif defined(__APPLE__)
@@ -80,7 +81,7 @@ void push_unique_directory(std::vector<std::filesystem::path>& directories,
         Result<std::filesystem::path> converted = path_from_utf8(*home);
         if (converted) {
             return converted.value() / "Library" / "Application Support" / "Elf3D" /
-                   "viewer-state.ini";
+                   "viewer-settings.ini";
         }
     }
 #else
@@ -88,7 +89,7 @@ void push_unique_directory(std::vector<std::filesystem::path>& directories,
     if (config_home.has_value()) {
         Result<std::filesystem::path> converted = path_from_utf8(*config_home);
         if (converted) {
-            return converted.value() / "Elf3D" / "viewer-state.ini";
+            return converted.value() / "Elf3D" / "viewer-settings.ini";
         }
     }
 
@@ -96,7 +97,7 @@ void push_unique_directory(std::vector<std::filesystem::path>& directories,
     if (home.has_value()) {
         Result<std::filesystem::path> converted = path_from_utf8(*home);
         if (converted) {
-            return converted.value() / ".config" / "Elf3D" / "viewer-state.ini";
+            return converted.value() / ".config" / "Elf3D" / "viewer-settings.ini";
         }
     }
 #endif
@@ -119,18 +120,11 @@ void read_model_directory_preference(ViewerPreferencesState& preferences, std::s
     const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
     return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() ? value : previous;
 }
-void read_preference_line(ViewerPreferencesState& preferences, std::string_view line)
+void read_appearance_preference(ViewerAppearance& value, std::string_view line)
 {
-    if (line.ends_with('\r'))
-        line.remove_suffix(1);
-    constexpr std::string_view directory = "last_model_directory=";
     constexpr std::string_view ui_scale = "ui_scale_percent=";
     constexpr std::string_view text_scale = "text_scale_percent=";
-    if (line.starts_with(directory)) {
-        read_model_directory_preference(preferences, line.substr(directory.size()));
-        return;
-    }
-    auto appearance = preferences.appearance;
+    auto appearance = value;
     if (line == "theme=light")
         appearance.theme = ViewerTheme::light;
     else if (line == "theme=dark")
@@ -142,7 +136,28 @@ void read_preference_line(ViewerPreferencesState& preferences, std::string_view 
         appearance.text_scale_percent =
             preference_percent(line.substr(text_scale.size()), appearance.text_scale_percent);
     if (valid_viewer_appearance(appearance))
-        preferences.appearance = appearance;
+        value = appearance;
+}
+
+void read_preference_line(ViewerPreferencesState& preferences, std::string_view line)
+{
+    if (line.ends_with('\r'))
+        line.remove_suffix(1);
+    constexpr std::string_view force_d24 = "force_d24_depth_buffer=";
+    if (line.starts_with(force_d24)) {
+        preferences.force_d24_depth_buffer = line.substr(force_d24.size()) == "1";
+        return;
+    }
+    if (read_browser_preference(preferences.browser_presentation, line))
+        return;
+    if (read_visualization_preference(preferences.visualization, line))
+        return;
+    constexpr std::string_view directory = "last_model_directory=";
+    if (line.starts_with(directory)) {
+        read_model_directory_preference(preferences, line.substr(directory.size()));
+        return;
+    }
+    read_appearance_preference(preferences.appearance, line);
 }
 } // namespace
 void load_viewer_preferences(ViewerPreferencesState& preferences)
@@ -157,6 +172,11 @@ void load_viewer_preferences(ViewerPreferencesState& preferences)
     preferences.storage_path = *path;
     std::ifstream input{*path, std::ios::binary};
     std::string line;
+    // Old records form a base; current named records always win, regardless of file order.
+    while (std::getline(input, line))
+        (void)read_legacy_visualization_preference(preferences.visualization, line);
+    input.clear();
+    input.seekg(0);
     while (std::getline(input, line))
         read_preference_line(preferences, line);
 }
@@ -181,17 +201,58 @@ void mark_viewer_preferences_changed(ViewerPreferencesState& preferences)
         fatal_error("Viewer preference revisions exhausted");
     }
     ++preferences.write_revision;
+}
+
+namespace {
+Result<void> submit_preferences_request(ViewerPreferencesState& preferences,
+                                        PreferencesWriteRequest request)
+{
+    if (preferences.storage_path.empty())
+        return Error{ErrorCode::source_file_write_failed, "Settings storage is unavailable"};
     preferences.write_error.reset();
+    mark_viewer_preferences_changed(preferences);
+    request.storage_path = preferences.storage_path;
+    request.revision = preferences.write_revision;
     if (preferences.asynchronous_writes) {
-        return;
+        preferences.requested_save = std::move(request);
+        return {};
     }
-    const auto stored =
-        store_viewer_preferences({preferences.storage_path, preferences.last_model_directory,
-                                  preferences.write_revision, preferences.appearance});
-    preferences.attempted_revision = preferences.write_revision;
+    auto stored = store_viewer_preferences(request);
+    preferences.attempted_revision = request.revision;
     if (!stored) {
         preferences.write_error = stored.error();
-    }
+    } else
+        preferences.saved_revision = request.revision;
+    return stored;
+}
+} // namespace
+
+Result<void> request_viewer_preferences_save(ViewerPreferencesState& preferences,
+                                             std::string layout)
+{
+    PreferencesWriteRequest request;
+    request.last_model_directory = preferences.last_model_directory;
+    request.appearance = preferences.appearance;
+    request.browser_presentation = preferences.browser_presentation;
+    request.visualization = preferences.visualization;
+    request.force_d24_depth_buffer = preferences.force_d24_depth_buffer;
+    request.layout = std::move(layout);
+    return submit_preferences_request(preferences, std::move(request));
+}
+
+Result<void> request_viewer_preferences_reset(ViewerPreferencesState& preferences)
+{
+    PreferencesWriteRequest request;
+    request.action = PreferencesStorageAction::reset;
+    auto submitted = submit_preferences_request(preferences, std::move(request));
+    if (!submitted)
+        return submitted;
+    preferences.appearance = {};
+    preferences.browser_presentation = {};
+    preferences.visualization = default_visualization_state();
+    preferences.force_d24_depth_buffer = false;
+    preferences.last_model_directory.clear();
+    return {};
 }
 
 void initialize_bookmarks(FileBrowserState& browser)
@@ -309,7 +370,7 @@ void refresh_file_browser_entries(FileBrowserState& browser)
     browser.needs_refresh = false;
     browser.entries.clear();
     ++browser.entries_revision;
-    auto reader = FileBrowserDirectoryRead::begin(browser.directory);
+    auto reader = FileBrowserDirectoryRead::begin(browser.directory, browser.open_action);
     if (!reader) {
         browser.error = reader.error().message();
         return;
@@ -347,7 +408,7 @@ void initialize_open_browser(FileBrowserState& browser, const ViewerPreferencesS
     browser.initialized = true;
     set_file_browser_directory(browser, directory);
     initialize_bookmarks(browser);
-    if (scene.is_imported()) {
+    if (scene.is_imported() && browser.open_action == FileDialogAction::open) {
         select_file_browser_file(browser, scene.source_path);
     }
 }
@@ -358,7 +419,8 @@ void initialize_save_browser(FileBrowserState& browser, const ViewerPreferencesS
     initialize_open_browser(browser, preferences, scene);
     browser.pending_save_path.reset();
     if (scene.is_imported()) {
-        copy_text_to_buffer(path_to_utf8(scene.source_path.filename()), browser.file_path);
+        auto name = scene.save_target.value_or(scene.source_path).filename();
+        copy_text_to_buffer(path_to_utf8(name), browser.file_path);
     }
 }
 

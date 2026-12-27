@@ -199,7 +199,8 @@ void configure_overlay_draw_state(const RenderTargetView& target,
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
     glDepthMask(GL_FALSE);
-    glDepthFunc(GL_LEQUAL);
+    glDepthFunc(target.depth.reversed() ? GL_GEQUAL : GL_LEQUAL);
+    glDepthRange(0.0, 1.0);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glUseProgram(resources.program);
@@ -290,6 +291,7 @@ Result<void> draw_overlay(OverlayResources& resources, graphics::RenderTarget& t
         return Error{ErrorCode::shader_linking_failed, "Overlay resources have not been prepared"};
 
     RenderStateGuard state_guard;
+    state_guard.configure_clip_space(target_view.depth);
     configure_overlay_draw_state(target_view, resources);
     const Result<void> lines = submit_overlay_lines(resources, description, target_view.extent);
     if (!lines) {

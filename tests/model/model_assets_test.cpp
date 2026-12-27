@@ -66,7 +66,7 @@ struct SampleAssets {
     sample.sampler = sampler.value();
     sample.texture = texture.value();
     sample.material = material.value();
-    return std::move(sample);
+    return sample;
 }
 
 [[nodiscard]] bool sample_image_view_is_valid(const SampleAssets& sample)
@@ -237,7 +237,7 @@ struct TextureRejectionInputs {
     inputs.foreign_image = foreign_image.value();
     inputs.foreign_sampler = foreign_sampler.value();
     inputs.foreign_texture = foreign_texture.value();
-    return std::move(inputs);
+    return inputs;
 }
 
 [[nodiscard]] int test_model_texture_rejections()

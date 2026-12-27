@@ -106,7 +106,7 @@ struct SampleDocument {
     sample.mesh = mesh.value();
     sample.material = material.value();
     sample.primitive = primitive.value();
-    return std::move(sample);
+    return sample;
 }
 
 [[nodiscard]] bool sample_bounds_are_valid(const elf3d::Document& document)
@@ -490,7 +490,7 @@ create_document_material_with_texture(elf3d::Document& document)
     if (elf3d::validate_document(document.view()).has_errors()) {
         return std::nullopt;
     }
-    return std::move(document);
+    return document;
 }
 
 [[nodiscard]] int test_direct_document_construction()

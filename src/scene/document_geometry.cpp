@@ -46,10 +46,12 @@ using TangentSources = std::array<std::optional<PrimitiveData>, 2>;
     if (!material)
         return material.error();
     const auto& description = material.value().description;
-    if (description.unlit)
-        return std::optional<std::uint32_t>{};
+    // Base normal data also serves inspection lighting on authored-unlit materials.
+    // Prepare its basis with the scene so changing view modes never regenerates geometry.
     if (description.normal_texture.is_valid())
         return std::optional<std::uint32_t>{description.normal_texture_mapping.texcoord_set};
+    if (description.unlit)
+        return std::optional<std::uint32_t>{};
     if (description.clearcoat && description.clearcoat->factor > 0 &&
         description.clearcoat->normal_texture.is_valid())
         return std::optional<std::uint32_t>{
@@ -97,6 +99,15 @@ using TangentSources = std::array<std::optional<PrimitiveData>, 2>;
     return sources;
 }
 
+[[nodiscard]] bool has_usable_lightmap(const ModelMaterialDescription& material,
+                                       const PrimitiveDataView& data) noexcept
+{
+    if (!material.lightmap || material.unlit)
+        return false;
+    const auto set = material.lightmap->texcoord_set;
+    return set == 0 ? !data.texcoord0.empty() : set == 1 && !data.texcoord1.empty();
+}
+
 struct PreparedGeometry {
     Bounds3 bounds;
     std::optional<PrimitiveData> data;
@@ -113,7 +124,6 @@ struct PreparedGeometry {
     PrimitiveData* generated = nullptr;
     if (mapping.value() && sources[*mapping.value()])
         generated = &*sources[*mapping.value()];
-    const auto data = generated != nullptr ? generated->view() : view.data;
     PreparedGeometry prepared{view.bounds};
     if (generated != nullptr) {
         prepared.data = std::move(*generated);
@@ -144,7 +154,12 @@ Result<void> Storage::prepare_document_groups(const PrimitiveView& view,
             if (!geometry)
                 return geometry.error();
             auto prepared = std::move(geometry).value();
-            staged.push_back({view.id, group.material, prepared.bounds, std::move(prepared.data)});
+            const auto material = document_->material(group.material);
+            if (!material)
+                return material.error();
+            const bool lightmap = has_usable_lightmap(material.value().description, view.data);
+            staged.push_back(
+                {view.id, group.material, prepared.bounds, std::move(prepared.data), lightmap});
         }
         for (auto& prepared : staged) {
             groups.push_back(document_mesh_primitives_.size());
@@ -154,7 +169,7 @@ Result<void> Storage::prepare_document_groups(const PrimitiveView& view,
     return {};
 }
 
-Result<std::vector<MeshHandle>> Storage::document_mesh_handles(PrimitiveId primitive)
+Result<void> Storage::append_document_meshes(ModelComponent& model, PrimitiveId primitive)
 {
     if (document_ == nullptr) {
         return Error{ErrorCode::invalid_argument,
@@ -181,13 +196,15 @@ Result<std::vector<MeshHandle>> Storage::document_mesh_handles(PrimitiveId primi
     const auto prepared = prepare_document_groups(view.value(), groups);
     if (!prepared)
         return prepared.error();
-    std::vector<MeshHandle> result;
-    result.reserve(groups.size());
     for (const std::size_t group : groups) {
-        result.push_back(detail::SceneHandleAccess::create_mesh(
-            id_, document_mesh_handle_marker | static_cast<std::uint64_t>(group)));
+        const auto mesh = detail::SceneHandleAccess::create_mesh(
+            id_, document_mesh_handle_marker | static_cast<std::uint64_t>(group));
+        model.primitives.push_back(ModelPrimitiveBinding{mesh, MaterialHandle{}});
+        model.document_primitives.push_back(primitive);
+        if (document_mesh_primitives_[group].has_lightmap)
+            ++model.lightmapped_primitives;
     }
-    return result;
+    return {};
 }
 
 } // namespace elf3d::scene

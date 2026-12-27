@@ -46,6 +46,7 @@
   <ItemGroup>
     </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\..\tests\app\queued_style_checks.cpp"><ObjectFileName>$(IntDir)tests_app_queued_style_checks.obj</ObjectFileName></ClCompile>
     <ClCompile Include="..\..\tests\app\application_smoke_test.cpp">
       <ObjectFileName>$(IntDir)tests_app_application_smoke_test.obj</ObjectFileName>
     </ClCompile>

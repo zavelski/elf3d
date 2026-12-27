@@ -1,4 +1,5 @@
 #pragma once
+#include <graphics/draw_commands.h>
 #include <graphics/resource_retirement.h>
 
 #include <elf3d/clipping.h>
@@ -15,6 +16,7 @@
 #include <elf3d/core/diagnostics.h>
 #include <math/math.h>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -32,21 +34,11 @@ struct NativeTextureView {
 // same transfer for equivalent linear input and display settings.
 [[nodiscard]] Color4 resolve_display_color(Color4 linear_color,
                                            const DisplayTransform& transform) noexcept;
-enum class VertexLayout {
-    position_normal_float3,
-    position_normal_float3_texcoord_float2,
-    position_normal_float3_texcoord2_float2_color_float4,
-    position_normal_float3_texcoord2_float2_color_float4_tangent_float4,
-};
 enum class TextureFormat {
     rgba8_unorm,
     rgba8_srgb,
     rgba16_float,
-};
-enum class TextureAddressMode {
-    repeat,
-    mirrored_repeat,
-    clamp_to_edge,
+    rgba16_unorm,
 };
 enum class TextureFilterMode {
     nearest,
@@ -69,7 +61,6 @@ struct PipelinePreparationRequest;
 struct PipelinePreparationStep;
 struct AuxiliaryGraphicsStatus;
 struct TextureCubeStorageDescription;
-inline constexpr std::size_t material_texture_count = material_texture_slot_count;
 struct Texture2DDescription {
     Extent2D extent;
     TextureFormat format = TextureFormat::rgba8_unorm;
@@ -95,94 +86,6 @@ struct StaticMeshDescription {
     std::uint32_t vertex_count = 0;
     std::span<const std::uint32_t> indices;
     VertexLayout vertex_layout = VertexLayout::position_normal_float3;
-};
-
-struct GraphicsPipelineDescription {
-    std::string_view vertex_shader_source;
-    std::string_view fragment_shader_source;
-    VertexLayout vertex_layout = VertexLayout::position_normal_float3;
-};
-
-struct DrawIndexedDescription {
-    std::array<float, 16> model_matrix{};
-    std::array<float, 16> view_matrix{};
-    std::array<float, 16> projection_matrix{};
-    std::array<float, 9> normal_matrix{};
-    Color4 base_color;
-    Float3 camera_world_position;
-    Float3 light_direction;
-    Color4 light_color;
-    float ambient_intensity = 0.0F;
-    float diffuse_intensity = 0.0F;
-    float metallic_factor = 1.0F;
-    float roughness_factor = 1.0F;
-    Float3 emissive_factor;
-    float occlusion_strength = 1.0F;
-    float normal_scale = 1.0F;
-    float ior = 1.5F;
-    float specular_factor = 1.0F;
-    float transmission_factor = 0.0F;
-    float thickness_factor = 0.0F;
-    float attenuation_distance = 0.0F; // Zero means infinite distance.
-    Float3 attenuation_color{1.0F, 1.0F, 1.0F};
-    float clearcoat_factor = 0.0F;
-    float clearcoat_roughness_factor = 0.0F;
-    float clearcoat_normal_scale = 1.0F;
-    bool clearcoat_uses_tangent_basis = false;
-    bool optical_queue = false;
-    // Empty or one observer, borrowed only for the synchronous draw call.
-    std::span<Texture2D* const> transmission_scene;
-    Float3 specular_color_factor{1.0F, 1.0F, 1.0F};
-    Color4 highlight_color{1.0F, 0.55F, 0.05F, 1.0F};
-    float highlight_strength = 0.0F;
-    // Temporary observers in MaterialTextureSlot order.
-    std::span<Texture2D* const> textures;
-    std::span<TextureCube* const> environment_cubemaps;
-    std::span<Texture2D* const> environment_luts;
-    float environment_intensity = 0.0F;
-    float environment_rotation_radians = 0.0F;
-    std::array<TextureMapping, material_texture_count> texture_mappings{};
-    AlphaMode alpha_mode = AlphaMode::opaque;
-    float alpha_cutoff = 0.5F;
-    bool unlit = false;
-    bool double_sided = false;
-    bool front_face_clockwise = false;
-    bool clipping_section_plane_enabled = false;
-    Float3 clipping_section_plane_normal{0.0F, 1.0F, 0.0F};
-    float clipping_section_plane_offset = 0.0F;
-    bool clipping_retain_positive_half_space = true;
-    std::array<Bounds3, maximum_clipping_boxes> clipping_boxes{};
-    std::uint32_t clipping_box_count = 0;
-};
-
-struct PickingDrawDescription {
-    std::array<float, 16> model_matrix{};
-    std::array<float, 16> view_matrix{};
-    std::array<float, 16> projection_matrix{};
-    std::uint32_t object_id = 0;
-    std::uint32_t primitive_index = 0;
-    bool double_sided = false;
-    bool front_face_clockwise = false;
-    bool clipping_section_plane_enabled = false;
-    Float3 clipping_section_plane_normal{0.0F, 1.0F, 0.0F};
-    float clipping_section_plane_offset = 0.0F;
-    bool clipping_retain_positive_half_space = true;
-    std::array<Bounds3, maximum_clipping_boxes> clipping_boxes{};
-    std::uint32_t clipping_box_count = 0;
-};
-
-struct PickingPixel {
-    std::uint32_t object_id = 0;
-    std::uint32_t primitive_index = 0;
-    std::uint32_t triangle_index = 0;
-    float depth = 1.0F;
-};
-
-struct DrawOverlayDescription {
-    std::array<float, 16> view_matrix{};
-    std::array<float, 16> projection_matrix{};
-    std::span<const OverlayLineSegment> lines;
-    std::span<const OverlayPointMarker> markers;
 };
 
 class Texture2D {
@@ -259,6 +162,7 @@ class RenderTarget {
     [[nodiscard]] virtual Result<Texture2D*> prepare_transmission_scene() noexcept = 0;
     [[nodiscard]] virtual Result<void> capture_transmission_scene() noexcept = 0;
     [[nodiscard]] virtual std::uint64_t transmission_scene_bytes() const noexcept = 0;
+    [[nodiscard]] virtual std::uint64_t ambient_occlusion_bytes() const noexcept = 0;
     [[nodiscard]] virtual TextureHandle color_texture() const noexcept = 0;
     [[nodiscard]] virtual bool is_valid() const noexcept = 0;
     [[nodiscard]] virtual std::uintptr_t backend_resource_token() const noexcept = 0;
@@ -305,6 +209,10 @@ class Device {
     // Returns only completed query results and never waits for the GPU.
     [[nodiscard]] virtual GpuTimingSample delayed_gpu_timing(GpuTimingPass pass) noexcept = 0;
     [[nodiscard]] virtual GraphicsBackend backend() const noexcept = 0;
+    [[nodiscard]] virtual math::DepthConvention depth_convention() const noexcept
+    {
+        return math::DepthConvention::forward;
+    }
     [[nodiscard]] virtual Result<std::unique_ptr<RenderTarget>>
     create_render_target(Extent2D initial_extent) noexcept = 0;
     [[nodiscard]] virtual Result<std::unique_ptr<PickingTarget>>
@@ -344,10 +252,8 @@ class Device {
     draw_indexed(RenderTarget& target, GraphicsPipeline& pipeline, StaticMesh& mesh,
                  const DrawIndexedDescription& description) noexcept = 0;
     [[nodiscard]] virtual Result<void>
-    draw_indexed_batch(RenderTarget& target, GraphicsPipeline& pipeline,
-                       std::span<StaticMesh* const> meshes,
-                       std::span<const DrawIndexedDescription> descriptions,
-                       std::optional<std::size_t> capture_scene_before = std::nullopt) noexcept = 0;
+    draw_indexed_batch(RenderTarget& target, GraphicsPipeline& pipeline, const IndexedBatch& batch,
+                       GraphicsPipeline* optical_pipeline) noexcept = 0;
     [[nodiscard]] virtual Result<void>
     draw_overlay(RenderTarget& target, const DrawOverlayDescription& description) noexcept = 0;
     [[nodiscard]] virtual Result<void>

@@ -6,6 +6,7 @@
 #include <model/imported_metadata.h>
 
 #include "importer_internal.hpp"
+#include "json_document.h"
 
 #include <cgltf.h>
 
@@ -142,6 +143,7 @@ struct ReachableFeatureUse {
     bool skin = false;
     bool morph_targets = false;
     bool instancing = false;
+    bool sheen = false;
 };
 
 [[nodiscard]] ReachableFeatureUse
@@ -158,28 +160,14 @@ inspect_reachable_features(const cgltf_data& data, const std::vector<bool>& reac
         result.instancing = result.instancing || node.has_mesh_gpu_instancing != 0;
         if (node.mesh != nullptr) {
             for (cgltf_size index = 0; index < node.mesh->primitives_count; ++index) {
+                const auto* material = node.mesh->primitives[index].material;
+                result.sheen = result.sheen || (material && has_effective_sheen(*material));
                 result.morph_targets =
                     result.morph_targets || node.mesh->primitives[index].targets_count != 0;
             }
         }
     }
     return result;
-}
-
-void add_extension_diagnostics(const cgltf_data& data, ModelLoadReport& report)
-{
-    for (cgltf_size index = 0; index < data.extensions_used_count; ++index) {
-        const char* extension = data.extensions_used[index];
-        if (extension != nullptr && !extension_has_full_support(extension)) {
-            add_optional_extension_diagnostic(report.diagnostics, extension);
-        }
-    }
-    if (data.animations_count != 0) {
-        add_diagnostic(report.diagnostics, ModelLoadDiagnosticCategory::animation,
-                       ModelLoadDiagnosticCode::ignored_animation,
-                       "Animation clips and channels are not imported; static node transforms "
-                       "were used");
-    }
 }
 
 void add_feature_diagnostics(ReachableFeatureUse features, ModelLoadReport& report)
@@ -216,9 +204,13 @@ void add_feature_diagnostics(ReachableFeatureUse features, ModelLoadReport& repo
                        std::to_string(repaired_signed_buffer_fields) + " repaired fields");
     }
 
-    add_extension_diagnostics(data, report);
     auto features = inspect_reachable_features(data, reachable);
     if (preserve_unreferenced_data) {
+        // Retained materials are imported even without a referencing primitive;
+        // losing a nonzero sheen on such a material still deserves a diagnostic.
+        for (cgltf_size material = 0; material < data.materials_count; ++material) {
+            features.sheen = features.sheen || has_effective_sheen(data.materials[material]);
+        }
         for (cgltf_size mesh = 0; mesh < data.meshes_count; ++mesh) {
             for (cgltf_size primitive = 0; primitive < data.meshes[mesh].primitives_count;
                  ++primitive) {
@@ -227,6 +219,7 @@ void add_feature_diagnostics(ReachableFeatureUse features, ModelLoadReport& repo
             }
         }
     }
+    add_extension_diagnostics(data, features.sheen, report);
     add_feature_diagnostics(features, report);
     return report;
 }
@@ -310,18 +303,25 @@ select_default_document_scene(DocumentConstructionState& state)
 
 [[nodiscard]] Result<void> capture_node_transforms(DocumentConstructionState& state,
                                                    std::vector<bool>& skipped_nodes,
-                                                   std::vector<Float4x4>& local_matrices)
+                                                   std::vector<Double4x4>& local_matrices)
 {
+    if (state.data.nodes_count == 0)
+        return {};
+    const auto array = node_array(state.data);
+    if (!array)
+        return array.error();
+    json::SourceCursor nodes{array.value()};
     for (cgltf_size index = 0; index < state.data.nodes_count; ++index) {
-        if (!state.reachable[index]) {
+        // Consume every source index, even if this node will not enter the Document.
+        const auto item = nodes.next();
+        if (!item || !item.value())
+            return Error{ErrorCode::malformed_gltf, "Node source index mismatch"};
+        if (!state.reachable[index])
             continue;
-        }
         const cgltf_node& node = state.data.nodes[index];
-        float local_values[16]{};
-        cgltf_node_transform_local(&node, local_values);
-        std::copy_n(local_values, local_matrices[index].elements.size(),
-                    local_matrices[index].elements.begin());
-        if (math::is_valid_affine_matrix(local_matrices[index])) {
+        const auto matrix = source_transform(item.value()->value);
+        if (matrix && math::is_valid_affine_matrix(*matrix)) {
+            local_matrices[index] = *matrix;
             continue;
         }
         skipped_nodes[index] = true;
@@ -407,13 +407,24 @@ void prepare_imported_ids(DocumentConstructionState& state)
     state.imported_ids.primitives.resize(state.data.meshes_count);
 }
 
+[[nodiscard]] bool lists_mesh_quantization(std::span<const char* const> extensions) noexcept
+{
+    return std::any_of(extensions.begin(), extensions.end(), [](const char* name) {
+        return name != nullptr && std::string_view{name} == "KHR_mesh_quantization";
+    });
+}
+
 [[nodiscard]] Result<void> import_document_meshes(DocumentConstructionState& state,
                                                   const std::vector<bool>& used_meshes)
 {
+    const auto& data = state.data;
     prepare_imported_ids(state);
     ImportState import_state{
-        state.data, state.gltf_path,  state.options, state.builder, state.imported_ids, {},
-        {},         state.diagnostics};
+        data, state.gltf_path,  state.options, state.builder, state.imported_ids, {},
+        {},   state.diagnostics};
+    import_state.mesh_quantization =
+        lists_mesh_quantization({data.extensions_required, data.extensions_required_count}) &&
+        lists_mesh_quantization({data.extensions_used, data.extensions_used_count});
     if (state.options.preserve_unreferenced_data) {
         const auto resources = import_resource_tables(import_state);
         if (!resources) {
@@ -421,11 +432,11 @@ void prepare_imported_ids(DocumentConstructionState& state)
         }
     }
     std::uint64_t primitive_count = 0;
-    for (cgltf_size index = 0; index < state.data.meshes_count; ++index) {
+    for (cgltf_size index = 0; index < data.meshes_count; ++index) {
         if (!used_meshes[index]) {
             continue;
         }
-        Result<ImportedMesh> imported = import_mesh(import_state, state.data.meshes[index], index);
+        Result<ImportedMesh> imported = import_mesh(import_state, data.meshes[index], index);
         if (!imported) {
             return imported.error();
         }
@@ -493,7 +504,7 @@ void prepare_imported_ids(DocumentConstructionState& state)
 
 [[nodiscard]] Result<void> create_document_nodes(DocumentConstructionState& state,
                                                  const std::vector<bool>& skipped_nodes,
-                                                 const std::vector<Float4x4>& local_matrices)
+                                                 const std::vector<Double4x4>& local_matrices)
 {
     state.imported_ids.nodes.resize(state.data.nodes_count);
     for (cgltf_size index = 0; index < state.data.nodes_count; ++index) {
@@ -670,7 +681,7 @@ void prepare_imported_ids(DocumentConstructionState& state)
 [[nodiscard]] Result<Document> construct_document_content(DocumentConstructionState& state)
 {
     std::vector<bool> skipped_nodes(state.data.nodes_count, false);
-    std::vector<Float4x4> local_matrices(state.data.nodes_count);
+    std::vector<Double4x4> local_matrices(state.data.nodes_count);
     const Result<void> transforms = capture_node_transforms(state, skipped_nodes, local_matrices);
     if (!transforms) {
         return transforms.error();

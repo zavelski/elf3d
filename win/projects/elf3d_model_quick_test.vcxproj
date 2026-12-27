@@ -54,6 +54,21 @@
     <ClCompile Include="..\..\tests\integration\prepared_scene_checks.cpp"><ObjectFileName>$(IntDir)tests_integration_prepared_scene_checks.obj</ObjectFileName></ClCompile>
     <ClInclude Include="..\..\tests\integration\prepared_scene_checks.h" />
     <ClCompile Include="..\..\tests\integration\primitive_visibility_checks.cpp"><ObjectFileName>$(IntDir)tests_integration_primitive_visibility_checks.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\material_edge_checks.cpp"><ObjectFileName>$(IntDir)tests_integration_material_edge_checks.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\edge_density_checks.cpp"><ObjectFileName>$(IntDir)tests_integration_edge_density_checks.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\hidden_edge_checks.cpp"><ObjectFileName>$(IntDir)tests_hidden_edge_checks.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\wireframe_checks.cpp"><ObjectFileName>$(IntDir)tests_wireframe_checks.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\triangle_edge_checks.cpp"><ObjectFileName>$(IntDir)tests_triangle_edge_checks.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\solid_visualization_checks.cpp"><ObjectFileName>$(IntDir)tests_solid_visualization.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\orientation_visualization_checks.cpp"><ObjectFileName>$(IntDir)tests_orientation_visualization.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\uv_inspection_fixture.cpp"><ObjectFileName>$(IntDir)tests_uv_fixture.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\uv_visualization_checks.cpp"><ObjectFileName>$(IntDir)tests_uv_visualization.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\normal_visualization_checks.cpp"><ObjectFileName>$(IntDir)tests_normal_visualization.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\unlit_visualization_checks.cpp"><ObjectFileName>$(IntDir)tests_unlit_visualization.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\textured_visualization_checks.cpp"><ObjectFileName>$(IntDir)tests_textured_visualization.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\color_inspection_fixture.cpp"><ObjectFileName>$(IntDir)tests_color_inspection_fixture.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\integration\visualization_fixture.cpp"><ObjectFileName>$(IntDir)tests_visualization_fixture.obj</ObjectFileName></ClCompile>
+    <ClInclude Include="..\..\tests\integration\visualization_fixture.h" />
     <ClInclude Include="..\..\tests\integration\primitive_visibility_checks.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

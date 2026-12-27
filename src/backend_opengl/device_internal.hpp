@@ -5,6 +5,7 @@
 #include <elf3d/graphics.h>
 
 #include <glad/gl.h>
+#include <graphics/graphics.h>
 
 #include <array>
 #include <cstddef>
@@ -55,6 +56,7 @@ enum class GpuTimingKind : std::uint8_t {
     main,
     picking,
     resolve,
+    hidden_edges,
 };
 
 struct GpuTimingResult {
@@ -83,9 +85,36 @@ class GpuTimerQueryRing final {
     GpuTimingResult latest_;
 };
 
+struct DepthRasterState {
+    math::DepthConvention convention = math::DepthConvention::forward;
+    PFNGLCLIPCONTROLPROC clip_control = nullptr;
+
+    [[nodiscard]] bool reversed() const noexcept
+    {
+        return convention == math::DepthConvention::reversed;
+    }
+
+    [[nodiscard]] GLenum format() const noexcept
+    {
+        return reversed() ? GL_DEPTH_COMPONENT32F : GL_DEPTH_COMPONENT24;
+    }
+
+    [[nodiscard]] GLfloat clear_value() const noexcept
+    {
+        return reversed() ? 0.0F : 1.0F;
+    }
+};
+
+[[nodiscard]] bool supports_reversed_depth() noexcept;
+
 class OpenGLDeviceState final {
   public:
-    explicit OpenGLDeviceState(GLint maximum_texture_size) noexcept;
+    explicit OpenGLDeviceState(GLint maximum_texture_size, DepthRasterState depth = {}) noexcept;
+
+    [[nodiscard]] DepthRasterState depth() const noexcept
+    {
+        return depth_;
+    }
 
     [[nodiscard]] Result<void> validate_operation() const noexcept;
     [[nodiscard]] Result<void> validate_thread() const noexcept;
@@ -111,10 +140,12 @@ class OpenGLDeviceState final {
   private:
     std::thread::id owner_thread_;
     GLint maximum_texture_size_ = 0;
+    DepthRasterState depth_;
     bool operational_ = true;
     std::uint64_t next_texture_handle_ = 1;
     std::unordered_map<std::uint64_t, TextureRecord> texture_records_;
-    std::array<GpuTimerQueryRing, 3> gpu_timing_rings_;
+    std::array<GpuTimerQueryRing, 4> gpu_timing_rings_;
+    bool main_timing_has_hidden_edges_ = false;
     SharedShaderResources shared_resources_;
 };
 
@@ -158,16 +189,19 @@ class RenderStateGuard final {
     RenderStateGuard(const RenderStateGuard&) = delete;
     RenderStateGuard& operator=(const RenderStateGuard&) = delete;
 
+    void enable_seamless_cube_map() noexcept;
+    void configure_clip_space(DepthRasterState depth) noexcept;
+
   private:
     static void set_enabled(GLenum capability, GLboolean enabled) noexcept;
 
     void capture_sampler_binding(std::size_t unit) noexcept;
     GLint draw_framebuffer_ = 0;
     GLint read_framebuffer_ = 0;
-    GLint viewport_[4]{};
-    GLfloat clear_color_[4]{};
+    std::array<GLint, 4> viewport_{};
+    std::array<GLfloat, 4> clear_color_{};
     GLdouble depth_clear_value_ = 1.0;
-    GLboolean color_mask_[4]{};
+    std::array<GLboolean, 4> color_mask_{};
     GLboolean depth_mask_ = GL_TRUE;
     GLboolean scissor_enabled_ = GL_FALSE;
     GLboolean framebuffer_srgb_enabled_ = GL_FALSE;
@@ -179,6 +213,10 @@ class RenderStateGuard final {
     GLboolean polygon_offset_fill_enabled_ = GL_FALSE;
     GLboolean primitive_restart_enabled_ = GL_FALSE;
     GLboolean rasterizer_discard_enabled_ = GL_FALSE;
+    bool restore_seamless_cube_map_ = false;
+    PFNGLCLIPCONTROLPROC restore_clip_control_ = nullptr;
+    GLint clip_origin_ = GL_LOWER_LEFT;
+    GLint clip_depth_mode_ = GL_NEGATIVE_ONE_TO_ONE;
     GLint program_ = 0;
     GLint vertex_array_ = 0;
     GLint array_buffer_ = 0;
@@ -195,11 +233,26 @@ class RenderStateGuard final {
     GLint blend_equation_alpha_ = GL_FUNC_ADD;
     GLint cull_face_mode_ = GL_BACK;
     GLint front_face_ = GL_CCW;
-    GLint polygon_mode_[2]{GL_FILL, GL_FILL};
-    GLdouble depth_range_[2]{0.0, 1.0};
+    std::array<GLint, 2> polygon_mode_{GL_FILL, GL_FILL};
+    std::array<GLdouble, 2> depth_range_{0.0, 1.0};
 };
 
 struct UniformLocations {
+    GLint inspection_color = -1;
+    GLint face_normals = -1;
+    GLint inspection_mode = -1;
+    GLint normal_view_space = -1;
+    GLint front_face_color = -1;
+    GLint back_face_color = -1;
+    GLint checker_options = -1;
+    GLint checker_light = -1;
+    GLint checker_dark = -1;
+    GLint checker_missing = -1;
+    GLint texcoord_mask = -1;
+    GLint wire_color = -1;
+    GLint wire_options = -1;
+    GLint wire_policy = -1;
+    GLint inspection_material = -1;
     GLint model = -1;
     GLint view = -1;
     GLint projection = -1;
@@ -218,6 +271,8 @@ struct UniformLocations {
     GLint roughness_factor = -1;
     GLint emissive_factor = -1;
     GLint occlusion_strength = -1;
+    GLint lightmap_mode = -1;
+    GLint lightmap_intensity = -1;
     GLint normal_scale = -1;
     GLint ior = -1;
     GLint specular_factor = -1;
@@ -252,6 +307,7 @@ struct UniformLocations {
     GLint clipping_box_minimums = -1;
     GLint clipping_box_maximums = -1;
     GLint transmission_factor = -1;
+    GLint camera_near_plane = -1;
     GLint thickness_factor = -1;
     GLint attenuation_distance = -1;
     GLint attenuation_color = -1;
@@ -270,19 +326,21 @@ struct UniformLocations {
     GLint transmission_scene = -1;
     GLint has_transmission_scene = -1;
 
-    [[nodiscard]] bool valid() const noexcept;
+    [[nodiscard]] bool valid(bool opaque_extensions = false) const noexcept;
 };
 
 struct RenderTargetView {
     GLuint framebuffer = 0;
     Extent2D extent;
     bool valid = false;
+    DepthRasterState depth;
 };
 
 struct PickingTargetView {
     GLuint framebuffer = 0;
     Extent2D extent;
     bool valid = false;
+    DepthRasterState depth;
 };
 
 struct MeshView {

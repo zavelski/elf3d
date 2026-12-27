@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace elf3d::gltf::exporter_detail {
 using ExportFilePhase = ModelWritePhase;
@@ -40,6 +41,7 @@ class ExportFileWriter final {
                                            std::span<const char> text);
     [[nodiscard]] Result<void> accept_data(model::detail::WriteSourceChunk chunk,
                                            std::span<const std::byte> bytes);
+    [[nodiscard]] Result<std::span<const std::string_view>> plan_replacements();
     [[nodiscard]] Result<void> advance(ExportFileControl control = {});
     void reject_input(Error error) noexcept;
     [[nodiscard]] bool ready() const noexcept;
@@ -58,6 +60,7 @@ class ExportFileWriter final {
     [[nodiscard]] Result<void> begin_image_output();
     [[nodiscard]] Result<void> append_image_output();
     [[nodiscard]] Result<void> finish_image_output();
+    [[nodiscard]] Result<void> begin_json();
     [[nodiscard]] Result<void> advance_staging();
     [[nodiscard]] Result<void> advance_json_staging();
     [[nodiscard]] Result<void> advance_work();

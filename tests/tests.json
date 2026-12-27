@@ -59,6 +59,36 @@
     ]
   },
   {
+    "name": "elf3d.palace_environment_bake",
+    "profiles": ["Full"],
+    "configurations": ["Debug", "Release"],
+    "timeout": 300,
+    "skipCode": 77,
+    "kind": "process",
+    "program": "{ToolRoot}/elf3d_studio_environment_baker{Suffix}.exe",
+    "arguments": [
+      "--verify",
+      "{Root}/src/renderer/assets/palace_environment_v3.ibl",
+      "--panorama",
+      "{Root}/tools/studio-environment-baker/assets/palace-radiance.pfm"
+    ]
+  },
+  {
+    "name": "elf3d.interior_environment_bake",
+    "profiles": ["Full"],
+    "configurations": ["Debug", "Release"],
+    "timeout": 300,
+    "skipCode": 77,
+    "kind": "process",
+    "program": "{ToolRoot}/elf3d_studio_environment_baker{Suffix}.exe",
+    "arguments": [
+      "--verify",
+      "{Root}/src/renderer/assets/interior_environment_v3.ibl",
+      "--panorama",
+      "{Root}/tools/studio-environment-baker/assets/interior-radiance.pfm"
+    ]
+  },
+  {
     "name": "elf3d.model_module_identity",
     "profiles": [
       "Full",
@@ -929,6 +959,14 @@
       "{RunRoot}/render-quality-test/material.png",
       "--metadata",
       "{RunRoot}/render-quality-test/material.json",
+      "--environment-preset",
+      "studio",
+      "--directional",
+      "2",
+      "--environment",
+      "2",
+      "--ao",
+      "0",
       "--validate-material",
       "true"
     ]

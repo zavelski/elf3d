@@ -2,6 +2,46 @@
 
 namespace elf3d::viewer {
 
+void apply_view_display_transform(ViewerRenderingState& state, Viewport& viewport) noexcept
+{
+    const auto before = viewport.render_revision();
+    auto transform = state.display_transform;
+    transform.background_mode = BackgroundDisplayMode::fixed;
+    viewport.set_display_transform(transform);
+    // A known resolve-only edit can keep an otherwise current HDR surface.
+    // Never absorb a prior, unrelated viewport mutation into the retained key.
+    if (state.retained_viewport_frame && state.retained_viewport_frame->viewport_revision == before)
+        state.retained_viewport_frame->viewport_revision = viewport.render_revision();
+}
+
+Result<ViewerViewpoint> capture_viewer_viewpoint(const SceneSession& scene)
+{
+    const auto matrix = scene.scene->precise_local_matrix(scene.camera);
+    if (!matrix)
+        return matrix.error();
+    const auto projection = scene.scene->perspective_camera_description(scene.camera);
+    if (!projection)
+        return projection.error();
+    return ViewerViewpoint{matrix.value(), projection.value(), scene.camera_needs_reset};
+}
+
+Result<void> restore_viewer_viewpoint(SceneSession& scene, Viewport& viewport,
+                                      const ViewerViewpoint& viewpoint)
+{
+    const auto projection =
+        scene.scene->set_perspective_camera_description(scene.camera, viewpoint.projection);
+    if (!projection)
+        return projection.error();
+    const auto matrix = scene.scene->set_precise_local_matrix(scene.camera, viewpoint.matrix);
+    if (!matrix)
+        return matrix.error();
+    const auto synchronized = viewport.synchronize_navigation(*scene.scene, scene.camera);
+    if (!synchronized)
+        return synchronized.error();
+    scene.camera_needs_reset = viewpoint.needs_initial_fit;
+    return {};
+}
+
 RetainedViewportFrameKey viewport_frame_key(const ViewerFrameContext& state,
                                             const SceneSession& scene, const Viewport& viewport,
                                             const ToolCoordinator& tools)
@@ -16,6 +56,7 @@ RetainedViewportFrameKey viewport_frame_key(const ViewerFrameContext& state,
     key.viewport_revision = viewport.render_revision();
     key.diagnostic_render_scale_percent = state.rendering.diagnostic_render_scale_percent;
     key.shading_mode = state.rendering.shading_mode;
+    key.style = viewport.render_style();
     key.selection = viewport.selection_snapshot();
     key.selection_settings = tools.selection().settings();
     key.isolated_entity = viewport.isolated_entity();

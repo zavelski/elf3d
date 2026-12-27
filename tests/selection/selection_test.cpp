@@ -12,6 +12,7 @@
 #include <scene/scene.h>
 #include <selection/selection.h>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -276,10 +277,115 @@ has_reselected_model(const elf3d::Result<std::optional<elf3d::PickHit>>& selecte
     return 0;
 }
 
+[[nodiscard]] int verify_entity_set_identity(TwoModelScene& fixture,
+                                             elf3d::selection::SelectionController& selection)
+{
+    const std::array roots{fixture.right_model, fixture.left_model, fixture.right_model};
+    if (!selection.set_selected_entities(fixture.scene, roots) ||
+        selection.selected_entities().size() != 2 ||
+        selection.selected_entity() != fixture.right_model ||
+        selection.snapshot().entity_count != 2)
+        return 12;
+    const auto accepted = selection.snapshot();
+    if (!selection.set_selected_entities(fixture.scene, roots) || selection.snapshot() != accepted)
+        return 13;
+    auto foreign = make_scene();
+    const std::array invalid{fixture.left_model, foreign.model};
+    if (selection.set_selected_entities(fixture.scene, invalid) || selection.snapshot() != accepted)
+        return 14;
+    return 0;
+}
+
+[[nodiscard]] int verify_cleared_entity_set(TwoModelScene& fixture,
+                                            elf3d::selection::SelectionController& selection)
+{
+    if (selection.has_selection() || selection.snapshot().entity_count != 0 ||
+        !selection.set_selected_entities(fixture.scene, {}))
+        return 20;
+    return 0;
+}
+
+[[nodiscard]] int verify_selected_subtree(TwoModelScene& fixture,
+                                          elf3d::selection::SelectionController& selection)
+{
+    const auto parent = fixture.scene.create_entity().value();
+    if (!fixture.scene.set_parent(fixture.left_model, parent) ||
+        !selection.set_selected_entities(fixture.scene, {&parent, 1}))
+        return 15;
+    if (!elf3d::scene::entity_visible_in_filter(fixture.scene, selection.selected_entity_filter(),
+                                                fixture.left_model) ||
+        elf3d::scene::entity_visible_in_filter(fixture.scene, selection.selected_entity_filter(),
+                                               fixture.right_model))
+        return 16;
+    if (!fixture.scene.set_parent(fixture.right_model, parent))
+        return 17;
+    selection.validate_against(fixture.scene);
+    if (!elf3d::scene::entity_visible_in_filter(fixture.scene, selection.selected_entity_filter(),
+                                                fixture.right_model))
+        return 18;
+    if (!fixture.scene.destroy_entity(parent))
+        return 19;
+    selection.validate_against(fixture.scene);
+    return verify_cleared_entity_set(fixture, selection);
+}
+
+[[nodiscard]] int verify_entity_set_selection()
+{
+    auto fixture = make_two_model_scene();
+    elf3d::selection::SelectionController selection;
+    if (const int identity = verify_entity_set_identity(fixture, selection); identity != 0)
+        return identity;
+    return verify_selected_subtree(fixture, selection);
+}
+
+[[nodiscard]] int verify_stale_owned_selection(TwoModelScene& fixture,
+                                               elf3d::selection::SelectionController& selection,
+                                               elf3d::EntityId primary,
+                                               elf3d::SelectionSnapshot accepted)
+{
+    const auto stale = fixture.scene.create_entity().value();
+    if (!fixture.scene.destroy_entity(stale) ||
+        selection.set_selected_entities(fixture.scene, {&stale, 1}) ||
+        selection.snapshot() != accepted)
+        return 24;
+    if (!fixture.scene.destroy_entity(primary))
+        return 25;
+    selection.validate_against(fixture.scene);
+    return selection.has_selection() ? 26 : 0;
+}
+
+[[nodiscard]] int verify_large_owned_selection()
+{
+    auto fixture = make_two_model_scene();
+    elf3d::selection::SelectionController selection;
+    std::vector<elf3d::EntityId> roots;
+    for (unsigned index = 0; index < 2048; ++index)
+        roots.push_back(fixture.scene.create_entity().value());
+    const auto primary = roots.front();
+    if (!fixture.scene.set_parent(fixture.left_model, primary) ||
+        !selection.set_selected_entities(fixture.scene, roots))
+        return 21;
+    roots.clear(); // caller storage is not a retained observation
+    if (selection.selected_entities().size() != 2048 || selection.selected_entity() != primary)
+        return 22;
+    const auto* membership = selection.selected_entity_filter().isolated_entity_values.data();
+    const auto accepted = selection.snapshot();
+    selection.validate_against(fixture.scene);
+    if (!selection.set_selected_entities(fixture.scene, selection.selected_entities()) ||
+        selection.snapshot() != accepted ||
+        membership != selection.selected_entity_filter().isolated_entity_values.data())
+        return 23;
+    return verify_stale_owned_selection(fixture, selection, primary, accepted);
+}
+
 } // namespace
 
 int elf3d_selection_test()
 {
+    if (const int owned = verify_large_owned_selection(); owned != 0)
+        return owned;
+    if (const int entities = verify_entity_set_selection(); entities != 0)
+        return entities;
     elf3d::picking::PickingService picking;
     const int primary = verify_primary_selection(picking);
     if (primary != 0) {

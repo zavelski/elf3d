@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <iostream>
+#include <string>
+#include <string_view>
+#include <utility>
 
 namespace {
 using namespace elf3d;
@@ -91,6 +94,77 @@ bool verify(const Document& document)
         return false;
     return verify_preserved_optical_metadata(view.value().metadata);
 }
+struct SheenCase {
+    std::string_view material;
+    bool referenced = true;
+    bool retained = false;
+    bool required = false;
+    bool warning = false;
+};
+
+[[nodiscard]] bool sheen_case_matches(const std::filesystem::path& path, const SheenCase& test)
+{
+    const auto loaded =
+        elf3d::load_document(path.string(), {.preserve_unreferenced_data = test.retained});
+    if (test.required) {
+        return !loaded && loaded.error().code() == elf3d::ErrorCode::unsupported_required_extension;
+    }
+    if (!loaded) {
+        return false;
+    }
+    const auto count =
+        std::ranges::count_if(loaded.value().report.diagnostics, [](const auto& diagnostic) {
+            return diagnostic.code == elf3d::ModelLoadDiagnosticCode::material_fallback &&
+                   diagnostic.source_context == "KHR_materials_sheen";
+        });
+    return count == (test.warning ? 1 : 0);
+}
+
+[[nodiscard]] int test_sheen_diagnostics(const TemporaryDirectory& temporary)
+{
+    constexpr std::string_view active =
+        R"({"extensions":{"KHR_materials_sheen":{"sheenColorFactor":[0,0.5,0]}}})";
+    constexpr std::array cases{
+        SheenCase{R"({})"},
+        SheenCase{R"({"extensions":{"KHR_materials_sheen":{}}})"},
+        SheenCase{
+            R"({"extensions":{"KHR_materials_sheen":{"sheenColorTexture":{"index":0},"sheenRoughnessFactor":1}}})"},
+        SheenCase{
+            R"({"extensions":{"KHR_materials_sheen":{"sheenColorFactor":[0,0,0],"sheenColorTexture":{"index":0},"sheenRoughnessTexture":{"index":0}}}})"},
+        SheenCase{active, true, false, false, true},
+        SheenCase{active, false},
+        SheenCase{active, false, true, false, true},
+        SheenCase{R"({"extensions":{"KHR_materials_sheen":{}}})", true, false, true},
+    };
+    const auto path = temporary.path() / "sheen.gltf";
+    if (!write_bytes(temporary.path() / "sheen.bin", triangle_positions()) ||
+        !write_bytes(temporary.path() / "sheen.png", std::as_bytes(std::span{asymmetric_png}))) {
+        return 1;
+    }
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        auto json = simple_triangle_json("\"uri\":\"sheen.bin\",\"byteLength\":36");
+        json.insert(json.find("\"buffers\""),
+                    "\"extensionsUsed\":[\"KHR_materials_sheen\"],\"materials\":[" +
+                        std::string{test.material} +
+                        R"(],"images":[{"uri":"sheen.png"}],"textures":[{"source":0}],)");
+        if (test.referenced) {
+            json.insert(json.find("\"attributes\""), "\"material\":0,");
+        }
+        if (test.required) {
+            json.insert(json.find("\"buffers\""),
+                        "\"extensionsRequired\":[\"KHR_materials_sheen\"],");
+        }
+        if (!write_text(path, json)) {
+            return 2;
+        }
+        if (!sheen_case_matches(path, test)) {
+            return 10 + static_cast<int>(index);
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 int verify_missing_optical_uv(const std::filesystem::path& input)
@@ -217,13 +291,114 @@ int verify_optical_fallbacks(std::string_view path)
     return verify_coat_json_presence(path) ? 0 : 10;
 }
 
+bool imported_base_color_matches(const LoadedDocument& loaded, bool repaired)
+{
+    const auto material = loaded.document.material_at(0);
+    return verify(loaded.document) && material &&
+           material.value().description.base_color == Color4{1, 0, 0.5F, 1} &&
+           has_no_material_fallbacks(loaded.report) != repaired;
+}
+
+int verify_imported_base_color_range(const std::filesystem::path& input)
+{
+    constexpr std::array values{std::string_view{"[524947,-2,0.5,1.5]"},
+                                std::string_view{"[1,0,0.5,1]"},
+                                std::string_view{"[1e1000,0,0.5,1]"}};
+    for (const auto value : values) {
+        std::string source{fixture};
+        constexpr std::string_view marker = "\"name\":\"optical\"";
+        source.insert(source.find(marker) + marker.size(),
+                      ",\"pbrMetallicRoughness\":{\"baseColorFactor\":" + std::string{value} + "}");
+        if (!write_text(input, source))
+            return 11;
+        const auto loaded = load_document(input.string());
+        if (value == values.back()) {
+            if (loaded)
+                return 12;
+            continue;
+        }
+        if (!loaded || !imported_base_color_matches(loaded.value(), value == values.front()))
+            return 13;
+        const auto output = input.string() + "-color.glb";
+        if (!save_document(output, loaded.value().document.view()))
+            return 14;
+        const auto reopened = load_document(output);
+        if (!reopened || !imported_base_color_matches(reopened.value(), false))
+            return 15;
+    }
+    return 0;
+}
+
+namespace {
+bool write_optical_fixture(const std::filesystem::path& input)
+{
+    return write_text(input, fixture) &&
+           write_bytes(input.parent_path() / "geometry.bin", textured_geometry()) &&
+           write_bytes(input.parent_path() / "image.png", std::as_bytes(std::span{asymmetric_png}));
+}
+
+bool has_baked_binding(const Document& document)
+{
+    const auto material = document.material_at(0);
+    if (!material)
+        return false;
+    const auto& binding = material.value().description.lightmap;
+    if (!binding || binding->intensity != 1600 || binding->texcoord_set != 1 ||
+        binding->texture != material.value().description.normal_texture ||
+        !document.texture(binding->texture))
+        return false;
+    return std::ranges::none_of(material.value().metadata.extensions, [](const auto& extension) {
+        return extension.name == "KHR_lightmap";
+    });
+}
+
+int verify_invalid_lightmaps(const std::filesystem::path& input, const std::string& source)
+{
+    const auto start = source.find("\"lightmapTexture\":");
+    for (const auto& [key, bad] : std::array{std::pair{"\"index\":0", "\"index\":1"},
+                                             std::pair{"\"texCoord\":1", "\"texCoord\":2"},
+                                             std::pair{"\"intensity\":1600", "\"intensity\":-1"}}) {
+        auto malformed = source;
+        malformed.replace(source.find(key, start), std::string_view{key}.size(), bad);
+        if (!write_text(input, malformed) || load_document(input.string()))
+            return 45;
+    }
+    return 0;
+}
+
+int verify_lightmap(const std::filesystem::path& input)
+{
+    std::string source{fixture};
+    source.insert(source.find("\"extensionsUsed\":[") +
+                      std::string_view{"\"extensionsUsed\":["}.size(),
+                  "\"KHR_lightmap\",");
+    source.insert(
+        source.find("\"KHR_materials_ior\":{"),
+        R"("KHR_lightmap":{"lightmapTexture":{"index":0,"texCoord":1},"intensity":1600},)");
+    if (!write_text(input, source))
+        return 40;
+    const auto loaded = load_document(input.string());
+    if (!loaded || !has_baked_binding(loaded.value().document))
+        return 41;
+    const auto cloned = snapshot_document(loaded.value().document.view());
+    if (!cloned || !has_baked_binding(cloned.value()))
+        return 42;
+    const auto output = input.string() + "-baked.glb";
+    if (!save_document(output, cloned.value().view()))
+        return 43;
+    const auto saved = load_document(output);
+    if (!saved || !has_baked_binding(saved.value().document))
+        return 44;
+
+    return verify_invalid_lightmaps(input, source);
+}
+} // namespace
+
 int elf3d_gltf_optical_material_test()
 {
     TemporaryDirectory temporary;
     auto input = temporary.path() / "optical.gltf";
-    if (!write_text(input, fixture) ||
-        !write_bytes(temporary.path() / "geometry.bin", textured_geometry()) ||
-        !write_bytes(temporary.path() / "image.png", std::as_bytes(std::span{asymmetric_png})))
+    if (!write_optical_fixture(input))
         return 1;
     auto loaded = load_document(input.string());
     if (!loaded || !verify(loaded.value().document))
@@ -234,7 +409,11 @@ int elf3d_gltf_optical_material_test()
         return roundtrip;
     if (const auto fallbacks = verify_optical_fallbacks(input.string()))
         return fallbacks;
+    if (const auto lightmap = verify_lightmap(input))
+        return lightmap;
+    if (const auto color = verify_imported_base_color_range(input))
+        return color;
     std::cout << "Optical material glTF/GLB persistence, required extensions, metadata and UV "
                  "fallback passed\n";
-    return 0;
+    return test_sheen_diagnostics(temporary);
 }

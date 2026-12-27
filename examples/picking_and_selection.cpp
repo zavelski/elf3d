@@ -1,4 +1,5 @@
 #include <elf3d/elf3d.h>
+#include <span>
 
 namespace elf3d_examples {
 
@@ -49,6 +50,18 @@ select_at_position(elf3d::Viewport& viewport, const elf3d::Scene& scene,
 {
     elf3d::ViewportRenderOptions options;
     options.primitive_highlight = elf3d::SelectionHighlight{{1, 0.55F, 0.05F, 1}, 0.45F};
+    return viewport.render(scene, camera, options);
+}
+
+// The span is copied; selected roots highlight the union of their subtrees.
+[[nodiscard]] elf3d::Result<void>
+render_selected_roots(elf3d::Viewport& viewport, const elf3d::Scene& scene, elf3d::EntityId camera,
+                      std::span<const elf3d::EntityId> roots) noexcept
+{
+    if (const auto selected = viewport.set_selected_entities(scene, roots); !selected)
+        return selected.error();
+    elf3d::ViewportRenderOptions options;
+    options.entity_selection_highlight = elf3d::SelectionHighlight{{1, 0.55F, 0.05F, 1}, 0.45F};
     return viewport.render(scene, camera, options);
 }
 

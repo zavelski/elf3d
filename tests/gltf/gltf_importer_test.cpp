@@ -19,6 +19,8 @@
 
 #include "gltf_import_test_support.h"
 
+int elf3d_gltf_imported_images_test();
+
 namespace {
 using namespace elf3d::gltf::import_tests;
 
@@ -659,6 +661,39 @@ using DiagnosticTest = int (*)(const TemporaryDirectory&);
            write_bytes(temporary.path() / "detached.png", std::as_bytes(std::span{asymmetric_png}));
 }
 
+[[nodiscard]] bool corrupt_image_content_matches(const elf3d::Document& document)
+{
+    const auto stats = document.statistics();
+    const auto material = document.material_at(1);
+    return stats.images == 0 && stats.textures == 0 && stats.materials == 2 && stats.nodes == 3 &&
+           stats.meshes == 2 && material &&
+           !material.value().description.base_color_texture.is_valid() &&
+           !elf3d::validate_document(document.view()).has_errors();
+}
+
+[[nodiscard]] int test_corrupt_detached_image(const TemporaryDirectory& temporary)
+{
+    if (!write_text(temporary.path() / "detached.png",
+                    "<!DOCTYPE HTML><title>Missing image</title>"))
+        return 22;
+    const auto input = (temporary.path() / "detached.gltf").string();
+    const auto loaded = elf3d::load_document(input, {.preserve_unreferenced_data = true});
+    if (!loaded ||
+        !has_diagnostic(loaded.value().report, elf3d::ModelLoadDiagnosticCode::texture_fallback))
+        return 23;
+    const auto& document = loaded.value().document;
+    if (!corrupt_image_content_matches(document))
+        return 24;
+    const auto output = (temporary.path() / "corrupt-image-out.glb").string();
+    if (!elf3d::save_document(output, document.view()))
+        return 26;
+    const auto reloaded = elf3d::load_document(output, {.preserve_unreferenced_data = true});
+    return reloaded && !has_diagnostic(reloaded.value().report,
+                                       elf3d::ModelLoadDiagnosticCode::texture_fallback)
+               ? 0
+               : 27;
+}
+
 [[nodiscard]] int test_invalid_detached_resource(const TemporaryDirectory& temporary)
 {
     if (!write_bytes(temporary.path() / "detached.png", std::span<const std::byte>{}))
@@ -682,6 +717,8 @@ using DiagnosticTest = int (*)(const TemporaryDirectory&);
         return 3;
     if (const int roundtrip = test_detached_roundtrip(temporary, retained.value()); roundtrip != 0)
         return 10 + roundtrip;
+    if (const int corrupt = test_corrupt_detached_image(temporary); corrupt != 0)
+        return corrupt;
     return test_invalid_detached_resource(temporary);
 }
 
@@ -739,5 +776,5 @@ int elf3d_gltf_import_test()
     if (const int result = test_empty_ordered_hierarchy(temporary); result != 0) {
         return 700 + result;
     }
-    return 0;
+    return elf3d_gltf_imported_images_test();
 }

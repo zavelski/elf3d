@@ -6,6 +6,7 @@
 #include <elf3d/assets.h>
 #include <elf3d/model.h>
 #include <elf3d/scene.h>
+#include <optional>
 #include <span>
 
 namespace elf3d::scene {
@@ -86,6 +87,9 @@ struct RuntimeMaterialView {
     bool has_clearcoat_texture = false;
     bool has_clearcoat_roughness_texture = false;
     bool has_clearcoat_normal_texture = false;
+    // Availability is independent of the selected texture binding.
+    bool has_lightmap = false;
+    std::optional<float> lightmap_intensity;
     [[nodiscard]] bool has_texture(RuntimeMaterialTextureSlot slot) const noexcept;
 };
 struct RuntimeTextureView {
@@ -96,6 +100,8 @@ struct RuntimeTextureView {
     std::uint32_t height = 0;
     std::span<const std::byte> pixels;
     RuntimeSamplerDescription sampler;
+    std::span<const std::byte> deferred_source;
+    bool lightmap = false;
 };
 class RuntimePrimitiveView final {
   public:
@@ -115,9 +121,11 @@ class RuntimePrimitiveView final {
     [[nodiscard]] Float4 tangent(std::size_t index) const noexcept;
     [[nodiscard]] RuntimeVertexLayout vertex_layout() const noexcept;
     [[nodiscard]] bool has_tangent_basis() const noexcept;
+    [[nodiscard]] bool has_texcoord(std::uint32_t set) const noexcept;
 
   private:
     friend class Storage;
+    void apply_baked_lighting(const ModelLightmapDescription& map) noexcept;
     std::span<const VertexPositionNormalTexCoord> compatibility_vertices_;
     std::span<const Float3> document_positions_;
     std::span<const Float3> document_normals_;

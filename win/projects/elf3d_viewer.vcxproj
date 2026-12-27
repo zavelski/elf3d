@@ -163,6 +163,13 @@
     <ClCompile Include="..\..\src\viewer\viewer_browser_platform.cpp">
       <ObjectFileName>$(IntDir)src_viewer_viewer_browser_platform.obj</ObjectFileName>
     </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_browser_preferences_ui.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_browser_preferences_ui.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_browser_presentation.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_browser_presentation.obj</ObjectFileName>
+    </ClCompile>
+    <ClInclude Include="..\..\src\viewer\viewer_browser_presentation.h" />
     <ClCompile Include="..\..\src\viewer\viewer_browser_selection.cpp">
       <ObjectFileName>$(IntDir)src_viewer_viewer_browser_selection.obj</ObjectFileName>
     </ClCompile>
@@ -174,6 +181,7 @@
       <ObjectFileName>$(IntDir)src_viewer_viewer_chrome.obj</ObjectFileName>
     </ClCompile>
     <ClInclude Include="..\..\src\viewer\viewer_chrome.hpp" />
+    <ClInclude Include="..\..\src\viewer\viewer_color.hpp" />
     <ClCompile Include="..\..\src\viewer\viewer_command_execution.cpp">
       <ObjectFileName>$(IntDir)src_viewer_viewer_command_execution.obj</ObjectFileName>
     </ClCompile>
@@ -187,8 +195,20 @@
       <ObjectFileName>$(IntDir)src_viewer_viewer_document_browser.obj</ObjectFileName>
     </ClCompile>
     <ClInclude Include="..\..\src\viewer\viewer_document_browser.hpp" />
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_controls.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_document_browser_controls.obj</ObjectFileName>
+    </ClCompile>
     <ClCompile Include="..\..\src\viewer\viewer_document_browser_filter.cpp">
       <ObjectFileName>$(IntDir)src_viewer_viewer_document_browser_filter.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_glyphs.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_document_browser_glyphs.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_inspection.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_document_browser_inspection.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_material_filter.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_document_browser_material_filter.obj</ObjectFileName>
     </ClCompile>
     <ClCompile Include="..\..\src\viewer\viewer_document_browser_properties.cpp">
       <ObjectFileName>$(IntDir)src_viewer_viewer_document_browser_properties.obj</ObjectFileName>
@@ -201,6 +221,21 @@
     </ClCompile>
     <ClCompile Include="..\..\src\viewer\viewer_document_browser_rows.cpp">
       <ObjectFileName>$(IntDir)src_viewer_viewer_document_browser_rows.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_runtime_properties.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_document_browser_runtime_properties.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_sort.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_document_browser_sort.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_table.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_document_browser_table.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_tooltips.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_document_browser_tooltips.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_transforms.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_document_browser_transforms.obj</ObjectFileName>
     </ClCompile>
     <ClInclude Include="..\..\src\viewer\viewer_document_browser_ui.hpp" />
     <ClCompile Include="..\..\src\viewer\viewer_document_browser_visibility.cpp">
@@ -262,13 +297,28 @@
     <ClCompile Include="..\..\src\viewer\viewer_scene_statistics.cpp">
       <ObjectFileName>$(IntDir)src_viewer_viewer_scene_statistics.obj</ObjectFileName>
     </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_selection_actions.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_selection_actions.obj</ObjectFileName>
+    </ClCompile>
+    <ClInclude Include="..\..\src\viewer\viewer_selection_actions.hpp" />
     <ClCompile Include="..\..\src\viewer\viewer_selection_tool.cpp">
       <ObjectFileName>$(IntDir)src_viewer_viewer_selection_tool.obj</ObjectFileName>
     </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_selection_visibility.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_selection_visibility.obj</ObjectFileName>
+    </ClCompile>
+    <ClInclude Include="..\..\src\viewer\viewer_selection_visibility.h" />
     <ClCompile Include="..\..\src\viewer\viewer_status.cpp">
       <ObjectFileName>$(IntDir)src_viewer_viewer_status.obj</ObjectFileName>
     </ClCompile>
     <ClInclude Include="..\..\src\viewer\viewer_tool_style.hpp" />
+    <ClCompile Include="..\..\src\viewer\viewer_toolbar.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_toolbar.obj</ObjectFileName>
+    </ClCompile>
+    <ClInclude Include="..\..\src\viewer\viewer_toolbar.h" />
+    <ClCompile Include="..\..\src\viewer\viewer_toolbar_layout.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_toolbar_layout.obj</ObjectFileName>
+    </ClCompile>
     <ClCompile Include="..\..\src\viewer\viewer_tools.cpp">
       <ObjectFileName>$(IntDir)src_viewer_viewer_tools.obj</ObjectFileName>
     </ClCompile>
@@ -278,6 +328,20 @@
       <ObjectFileName>$(IntDir)src_viewer_viewer_viewport.obj</ObjectFileName>
     </ClCompile>
     <ClInclude Include="..\..\src\viewer\viewer_viewport.hpp" />
+    <ClCompile Include="..\..\src\viewer\viewer_visualization.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_visualization.obj</ObjectFileName>
+    </ClCompile>
+    <ClInclude Include="..\..\src\viewer\viewer_visualization.hpp" />
+    <ClCompile Include="..\..\src\viewer\viewer_visualization_legacy.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_visualization_legacy.obj</ObjectFileName>
+    </ClCompile>
+    <ClInclude Include="..\..\src\viewer\viewer_visualization_legacy.h" />
+    <ClCompile Include="..\..\src\viewer\viewer_visualization_preferences.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_visualization_preferences.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_visualization_state.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_visualization_state.obj</ObjectFileName>
+    </ClCompile>
     <ClCompile Include="..\..\src\viewer\viewer_workflow_execution.cpp">
       <ObjectFileName>$(IntDir)src_viewer_viewer_workflow_execution.obj</ObjectFileName>
     </ClCompile>

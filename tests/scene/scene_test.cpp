@@ -8,6 +8,8 @@
 #include <array>
 #include <assets/assets.h>
 #include <cmath>
+#include <limits>
+#include <math/math.h>
 #include <optional>
 #include <scene/scene.h>
 #include <span>
@@ -520,10 +522,94 @@ verify_initial_surface_anchor(const elf3d::scene::Storage& scene,
                                            material.value(), anchor.value());
 }
 
+[[nodiscard]] bool verify_nested_world(const elf3d::scene::Storage& scene, elf3d::EntityId child)
+{
+    const auto world = scene.precise_world_matrix(child);
+    const auto reversed = scene.world_orientation_reversed(child);
+    const auto normals = scene.world_normal_matrix(child);
+    if (!world || !reversed || !reversed.value() || !normals)
+        return false;
+
+    // cos = 7/25, sin = 24/25. Allow 32 rounded operations at magnitude <= 32.
+    constexpr double tolerance = 32 * 32 * std::numeric_limits<double>::epsilon();
+    constexpr std::array<double, 16> expected{1.12, 3.84, 0, 0, 2.88,   -0.84, 0, 0,
+                                              0,    0,    1, 0, -16.64, -3.48, 3, 1};
+    const auto& m = world.value().elements;
+    for (std::size_t i = 0; i < m.size(); ++i)
+        if (std::abs(m[i] - expected[i]) > tolerance)
+            return false;
+    return std::abs(m[0] + 2 * m[4] + 3 * m[8] + m[12] + 9.76) < tolerance &&
+           std::abs(m[1] + 2 * m[5] + 3 * m[9] + m[13] + 1.32) < tolerance &&
+           nearly_equal(normals.value()[0], 0.07F) && nearly_equal(normals.value()[1], 0.24F);
+}
+
+[[nodiscard]] bool nested_transforms()
+{
+    auto fixture = make_hierarchy_fixture(501);
+    if (!fixture)
+        return false;
+    const auto parent = elf3d::math::node_matrix({0, 0, 0}, {0, 0, 0.6, 0.8}, {-2, 3, 0.5});
+    const auto child = elf3d::math::node_matrix({4, 5, 6}, {0, 0, 1, 0}, {2, 1, 2});
+    auto& scene = fixture->scene;
+    if (!scene.set_parent(fixture->child, fixture->root) ||
+        !scene.set_local_matrix(fixture->root, parent) ||
+        !scene.set_local_matrix(fixture->child, child))
+        return false;
+    return verify_nested_world(scene, fixture->child);
+}
+
+[[nodiscard]] bool world_x(const HierarchyFixture& fixture, double expected)
+{
+    const auto world = fixture.scene.precise_world_matrix(fixture.grandchild);
+    return world && world.value().elements[12] == expected;
+}
+
+[[nodiscard]] bool reparent_precise_child(HierarchyFixture& fixture, double step)
+{
+    return fixture.scene.clear_parent(fixture.child) && world_x(fixture, step) &&
+           fixture.scene.set_parent(fixture.child, fixture.root) && world_x(fixture, 64 + 2 * step);
+}
+
+[[nodiscard]] bool display_overflow()
+{
+    auto fixture = make_hierarchy_fixture(503);
+    if (!fixture || !configure_hierarchy(*fixture))
+        return false;
+    auto& scene = fixture->scene;
+    elf3d::Double4x4 root;
+    root.elements[12] = 1e100;
+    if (!scene.set_local_matrix(fixture->root, root) || !world_x(*fixture, 1e100) ||
+        scene.world_matrix(fixture->grandchild) || scene.local_matrix(fixture->root))
+        return false;
+    root.elements[3] = 0.5;
+    return !scene.set_local_matrix(fixture->root, root) && world_x(*fixture, 1e100);
+}
+
+[[nodiscard]] bool precise_transforms()
+{
+    auto fixture = make_hierarchy_fixture(502);
+    if (!fixture || !configure_hierarchy(*fixture))
+        return false;
+    auto& scene = fixture->scene;
+    constexpr double step = 0x1p-20;
+    elf3d::Double4x4 root;
+    root.elements[12] = 64;
+    elf3d::Double4x4 child;
+    child.elements[12] = step;
+    if (!scene.set_local_matrix(fixture->root, root) ||
+        !scene.set_local_matrix(fixture->child, child) || !world_x(*fixture, 64 + step))
+        return false;
+    root.elements[12] += step;
+    return scene.set_local_matrix(fixture->root, root) && scene.world_matrix(fixture->grandchild) &&
+           world_x(*fixture, 64 + 2 * step) && reparent_precise_child(*fixture, step);
+}
+
 } // namespace
 
 int elf3d_scene_test()
 {
+    if (!precise_transforms() || !nested_transforms() || !display_overflow())
+        return 91;
     const int hierarchy = verify_hierarchy_contract();
     if (hierarchy != 0) {
         return hierarchy;

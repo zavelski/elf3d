@@ -41,6 +41,7 @@ struct MetadataBudget {
 };
 
 struct MetadataCopyState {
+    std::string_view source_json;
     MetadataBudget budget;
     model::detail::ImportedDocumentMetadata imported;
     std::vector<ModelLoadDiagnostic> warnings;
@@ -54,7 +55,7 @@ struct MetadataCopyState {
 [[nodiscard]] bool source_has_metadata(const cgltf_extras& extras,
                                        cgltf_size extensions_count) noexcept
 {
-    return extras.data != nullptr || extras.end_offset > extras.start_offset ||
+    return extras.data != nullptr || extras.start_offset != 0 || extras.end_offset != 0 ||
            extensions_count != 0;
 }
 
@@ -84,17 +85,30 @@ void add_metadata_not_preserved(std::vector<ModelLoadDiagnostic>& diagnostics,
 }
 
 [[nodiscard]] std::optional<std::string>
-copy_extras_metadata(const cgltf_extras& extras, MetadataBudget& budget,
-                     std::vector<ModelLoadDiagnostic>& diagnostics, std::string_view context)
+copy_extras_metadata(const cgltf_extras& extras, MetadataCopyState& state, std::string_view context)
 {
-    if (extras.data == nullptr) {
+    if (!source_has_metadata(extras, 0))
+        return std::nullopt;
+
+    // cgltf exposes token offsets for every scope, including offset-only mesh
+    // extras. String offsets exclude both quotes, even for an empty string.
+    const auto json = state.source_json;
+    auto first = extras.start_offset;
+    auto end = extras.end_offset;
+    if (!first || end < first || end > json.size()) {
+        add_metadata_not_preserved(state.diagnostics(), context,
+                                   "extras offsets are outside the source JSON");
         return std::nullopt;
     }
+    if (end < json.size() && json[first - 1] == '"' && json[end] == '"') {
+        --first;
+        ++end;
+    }
 
-    const std::string_view data{extras.data};
+    const auto data = json.substr(first, end - first);
     if (data.empty() || data.size() > maximum_preserved_json_block_bytes ||
-        !reserve_metadata_bytes(budget, data.size())) {
-        add_metadata_not_preserved(diagnostics, context,
+        !reserve_metadata_bytes(state.budget, data.size())) {
+        add_metadata_not_preserved(state.diagnostics(), context,
                                    "extras exceed the bounded raw-JSON budget");
         return std::nullopt;
     }
@@ -137,66 +151,19 @@ copy_extension(const cgltf_extension& extension,
 
 [[nodiscard]] ModelJsonMetadata copy_metadata(const cgltf_extras& extras,
                                               std::span<const cgltf_extension> extensions,
-                                              MetadataBudget& budget,
-                                              std::vector<ModelLoadDiagnostic>& diagnostics,
-                                              std::string_view context)
+                                              MetadataCopyState& state, std::string_view context)
 {
     ModelJsonMetadata result;
-    if (std::optional<std::string> extras_json =
-            copy_extras_metadata(extras, budget, diagnostics, context);
-        extras_json.has_value()) {
-        result.extras_json = std::move(extras_json).value();
-    }
-
+    result.extras_json = copy_extras_metadata(extras, state, context);
     result.extensions.reserve(extensions.size());
     for (const cgltf_extension& extension : extensions) {
-        std::optional<ModelJsonExtension> copied =
-            copy_extension(extension, result.extensions, budget, diagnostics, context);
+        std::optional<ModelJsonExtension> copied = copy_extension(
+            extension, result.extensions, state.budget, state.diagnostics(), context);
         if (copied.has_value()) {
             result.extensions.push_back(std::move(copied).value());
         }
     }
     return result;
-}
-
-[[nodiscard]] std::optional<std::string>
-copy_legacy_extras(const cgltf_data& source, const cgltf_extras& extras, MetadataBudget& budget,
-                   std::vector<ModelLoadDiagnostic>& diagnostics, std::string_view context)
-{
-    if (extras.data != nullptr || extras.end_offset <= extras.start_offset) {
-        return std::nullopt;
-    }
-    if (source.json == nullptr || extras.end_offset > source.json_size) {
-        add_metadata_not_preserved(diagnostics, context,
-                                   "legacy raw extras offsets are outside the source JSON");
-        return std::nullopt;
-    }
-
-    const std::string_view data{source.json + extras.start_offset,
-                                extras.end_offset - extras.start_offset};
-    if (data.empty() || data.size() > maximum_preserved_json_block_bytes ||
-        !reserve_metadata_bytes(budget, data.size())) {
-        add_metadata_not_preserved(diagnostics, context,
-                                   "extras exceed the bounded raw-JSON budget");
-        return std::nullopt;
-    }
-    return std::string{data};
-}
-
-[[nodiscard]] ModelJsonMetadata copy_mesh_metadata(const cgltf_data& data, const cgltf_mesh& mesh,
-                                                   MetadataBudget& budget,
-                                                   std::vector<ModelLoadDiagnostic>& diagnostics,
-                                                   std::string_view context)
-{
-    ModelJsonMetadata metadata =
-        copy_metadata(mesh.extras, extension_span(mesh.extensions, mesh.extensions_count), budget,
-                      diagnostics, context);
-    if (std::optional<std::string> legacy =
-            copy_legacy_extras(data, mesh.extras, budget, diagnostics, context);
-        legacy.has_value()) {
-        metadata.extras_json = std::move(legacy).value();
-    }
-    return metadata;
 }
 
 [[nodiscard]] bool has_buffer_metadata(const cgltf_data& data) noexcept
@@ -318,10 +285,10 @@ void copy_root_metadata(const cgltf_data& data, MetadataCopyState& state)
     }
     state.imported.root =
         copy_metadata(data.extras, extension_span(data.data_extensions, data.data_extensions_count),
-                      state.budget, state.diagnostics(), "document root");
+                      state, "document root");
     state.imported.asset = copy_metadata(
         data.asset.extras, extension_span(data.asset.extensions, data.asset.extensions_count),
-        state.budget, state.diagnostics(), "asset");
+        state, "asset");
 }
 
 void copy_scene_metadata(const cgltf_data& data, const ImportedMetadataIds& ids,
@@ -331,7 +298,7 @@ void copy_scene_metadata(const cgltf_data& data, const ImportedMetadataIds& ids,
         const cgltf_scene& source = data.scenes[index];
         ModelJsonMetadata metadata =
             copy_metadata(source.extras, extension_span(source.extensions, source.extensions_count),
-                          state.budget, state.diagnostics(), "scene " + std::to_string(index));
+                          state, "scene " + std::to_string(index));
         store_preserved_metadata(state.imported.scenes, ids.scenes[index], std::move(metadata));
     }
 }
@@ -351,7 +318,7 @@ void copy_node_metadata(const cgltf_data& data, const ImportedMetadataIds& ids,
         }
         ModelJsonMetadata metadata =
             copy_metadata(source.extras, extension_span(source.extensions, source.extensions_count),
-                          state.budget, state.diagnostics(), "node " + std::to_string(index));
+                          state, "node " + std::to_string(index));
         store_preserved_metadata(state.imported.nodes, *ids.nodes[index], std::move(metadata));
     }
 }
@@ -400,10 +367,10 @@ void copy_camera_metadata(const cgltf_data& data, const ImportedMetadataIds& ids
         const std::string context = "camera on node " + std::to_string(index);
         auto metadata = copy_metadata(camera->extras,
                                       extension_span(camera->extensions, camera->extensions_count),
-                                      state.budget, state.diagnostics(), context);
+                                      state, context);
         store_preserved_metadata(state.imported.cameras, *ids.nodes[index], std::move(metadata));
-        auto projection = copy_metadata(camera->data.perspective.extras, {}, state.budget,
-                                        state.diagnostics(), context + " perspective");
+        auto projection =
+            copy_metadata(camera->data.perspective.extras, {}, state, context + " perspective");
         store_preserved_metadata(state.imported.camera_projections, *ids.nodes[index],
                                  std::move(projection));
     }
@@ -434,7 +401,7 @@ void copy_primitive_metadata(const cgltf_mesh& mesh, std::size_t mesh_index,
         }
         ModelJsonMetadata metadata =
             copy_metadata(source.extras, extension_span(source.extensions, source.extensions_count),
-                          state.budget, state.diagnostics(), context);
+                          state, context);
         store_preserved_metadata(state.imported.primitives, *id, std::move(metadata));
     }
 }
@@ -451,8 +418,9 @@ void copy_mesh_metadata(const cgltf_data& data, const ImportedMetadataIds& ids,
                                            "the mesh was not imported");
             } else {
                 const std::string context = "mesh " + std::to_string(mesh_index);
-                ModelJsonMetadata metadata =
-                    copy_mesh_metadata(data, source, state.budget, state.diagnostics(), context);
+                ModelJsonMetadata metadata = copy_metadata(
+                    source.extras, extension_span(source.extensions, source.extensions_count),
+                    state, context);
                 store_preserved_metadata(state.imported.meshes, *ids.meshes[mesh_index],
                                          std::move(metadata));
             }
@@ -476,8 +444,11 @@ void copy_material_metadata(const cgltf_data& data, const ImportedMetadataIds& i
         }
         for (const MaterialId id : ids.materials[index]) {
             ModelJsonMetadata metadata = copy_metadata(
-                source.extras, extension_span(source.extensions, source.extensions_count),
-                state.budget, state.diagnostics(), "material " + std::to_string(index));
+                source.extras, extension_span(source.extensions, source.extensions_count), state,
+                "material " + std::to_string(index));
+            // The typed binding is exported with the current texture table index.
+            std::erase_if(metadata.extensions,
+                          [](const auto& extension) { return extension.name == "KHR_lightmap"; });
             store_preserved_metadata(state.imported.materials, id, std::move(metadata));
         }
     }
@@ -501,7 +472,7 @@ void copy_indexed_metadata(std::span<const Source> sources, std::span<const std:
         }
         ModelJsonMetadata metadata =
             copy_metadata(source.extras, extension_span(source.extensions, source.extensions_count),
-                          state.budget, state.diagnostics(), context);
+                          state, context);
         store_preserved_metadata(destination, *ids[index], std::move(metadata));
     }
 }
@@ -521,6 +492,8 @@ Result<void> attach_imported_metadata(const cgltf_data& data, const ImportedMeta
                                       std::vector<ModelLoadDiagnostic>& diagnostics)
 {
     MetadataCopyState state;
+    if (data.json)
+        state.source_json = {data.json, data.json_size};
     copy_root_metadata(data, state);
     copy_scene_metadata(data, ids, state);
     copy_node_metadata(data, ids, state);

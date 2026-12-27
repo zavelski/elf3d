@@ -41,6 +41,11 @@ class ELF3D_API EngineAccess final {
     [[nodiscard]] static Result<std::unique_ptr<Engine>>
     create(const EngineCreateOptions& options) noexcept;
 
+    [[nodiscard]] static Result<std::unique_ptr<Engine>>
+    create(const EngineCreateOptions& options, bool force_d24_depth_buffer) noexcept;
+
+    [[nodiscard]] static bool viewport_uses_reversed_z(const Engine& engine) noexcept;
+
     [[nodiscard]] static Result<NativeTextureView>
     native_texture_view(const Engine& engine, TextureHandle texture) noexcept;
 };

@@ -15,6 +15,8 @@ struct SelectionSnapshot {
     // Resource selection is distinct from selecting an entity or a picked hit.
     std::size_t primitive_count = 0;
     std::uint64_t primitive_revision = 0;
+    std::size_t entity_count = 0;
+    std::uint64_t entity_revision = 0;
 
     bool operator==(const SelectionSnapshot&) const = default;
 };

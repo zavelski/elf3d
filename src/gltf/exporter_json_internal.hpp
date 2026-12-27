@@ -44,6 +44,7 @@ void add_preserved_extensions_used(std::vector<std::string_view>& destination,
                                    ModelJsonMetadataView metadata);
 void append_unsigned(std::string& output, std::uint32_t value);
 void append_float(std::string& output, float value);
+void append_matrix_element(std::string& output, double value);
 void append_float2(std::string& output, Float2 value);
 void append_float3(std::string& output, Float3 value);
 void append_float4(std::string& output, Color4 value);

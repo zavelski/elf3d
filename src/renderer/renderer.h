@@ -22,6 +22,9 @@
 #include <vector>
 
 namespace elf3d::renderer {
+[[nodiscard]] bool valid_render_style(const RenderStyleOptions& style) noexcept;
+[[nodiscard]] bool valid_shading_mode(RenderShadingMode mode) noexcept;
+[[nodiscard]] bool valid_render_options(const ViewportRenderOptions& options) noexcept;
 struct MeshWorkStep;
 struct MeshWorkBudget;
 struct TextureWorkStep;
@@ -44,12 +47,16 @@ struct RenderItem {
     float camera_depth = 0.0F;
     bool transmission_active = false;
     std::optional<PrimitiveId> document_primitive;
+    bool lightmapped = false;
+    bool baked_pbr = false;
 };
 
 struct RenderList {
     Float4x4 view_matrix{};
     Float4x4 projection_matrix{};
+    math::DepthConvention depth_convention = math::DepthConvention::forward;
     Float3 camera_world_position;
+    float camera_near_plane = 0.0F;
     std::vector<RenderItem> items;
     std::uint64_t candidate_primitives = 0;
     std::uint64_t frustum_culled_primitives = 0;
@@ -67,7 +74,22 @@ struct RenderRequest {
     // Call-scoped IDs owned by the invoking Viewport's SelectionController.
     std::span<const PrimitiveInstance> selected_primitives;
     bool backface_culling_enabled = true;
+    // Call-scoped cached subtree membership owned by the invoking Viewport.
+    std::span<const scene::VisibilityFilter> selected_entities;
+    EnvironmentPreset environment_preset = default_environment_preset;
 };
+
+struct RenderListFilters {
+    std::span<const scene::VisibilityFilter, 1> visibility;
+    std::span<const clipping::ClippingFilter, 1> clipping;
+    bool opaque_surfaces = false;
+    bool transmission = true;
+    math::DepthConvention depth_convention = math::DepthConvention::forward;
+    LightmapMode lightmap_mode = LightmapMode::automatic;
+};
+[[nodiscard]] Result<RenderList> build_render_list(const scene::Storage& scene, EntityId camera,
+                                                   Extent2D extent,
+                                                   const RenderListFilters& filters);
 
 [[nodiscard]] Result<RenderList> build_render_list(const scene::Storage& scene, EntityId camera,
                                                    Extent2D extent);
@@ -82,7 +104,8 @@ struct RenderRequest {
 class StudioEnvironmentSource {
   public:
     virtual ~StudioEnvironmentSource() = default;
-    [[nodiscard]] virtual Result<std::span<const std::byte>> bytes() noexcept = 0;
+    [[nodiscard]] virtual Result<std::span<const std::byte>>
+    bytes(EnvironmentPreset preset) noexcept = 0;
 };
 
 class Renderer final {
@@ -187,10 +210,22 @@ class Renderer final {
 
     [[nodiscard]] Result<void> draw_render_items(const scene::Storage& scene,
                                                  graphics::RenderTarget& target, RenderPass& pass);
-    [[nodiscard]] Result<bool> ensure_pipeline_resources(bool extended_materials);
-    [[nodiscard]] Result<bool> ensure_environment_resources();
+    [[nodiscard]] Result<void>
+    submit_surface_batches(graphics::RenderTarget& target, ShaderPipelineKind kind,
+                           std::span<graphics::StaticMesh* const> meshes,
+                           std::span<graphics::DrawIndexedDescription> descriptions,
+                           RenderPass& pass);
+    [[nodiscard]] Result<bool> ensure_pipeline_resources(ShaderPipelineKind kind);
+    struct EnvironmentSlot final {
+        std::unique_ptr<EnvironmentResources> resources;
+        std::unique_ptr<EnvironmentPreparation> preparation;
+    };
+    [[nodiscard]] static std::size_t environment_slot(EnvironmentPreset preset) noexcept;
+    [[nodiscard]] std::uint64_t resident_environment_bytes() const noexcept;
+    [[nodiscard]] Result<bool> ensure_environment_resources(EnvironmentPreset preset);
     [[nodiscard]] Result<SceneResourceWork>
-    advance_environment_resources(const GraphicsPreparationBudget& budget);
+    advance_environment_resources(EnvironmentPreset preset,
+                                  const GraphicsPreparationBudget& budget);
     [[nodiscard]] Result<SceneResourceWork>
     advance_scene_environment(SceneResourcePreparation& state,
                               const GraphicsPreparationBudget& budget);
@@ -205,8 +240,11 @@ class Renderer final {
                                                             const RenderItem& item,
                                                             DrawPacket& packet, RenderPass& pass,
                                                             PreparedDraw& prepared);
-    void configure_draw_description(const DrawPacket& packet, const RenderItem& item,
-                                    const RenderPass& pass, PreparedDraw& prepared) const;
+    [[nodiscard]] Result<void> bind_baked_pbr(const scene::Storage& scene, const RenderItem& item,
+                                              RenderPass& pass, PreparedDraw& prepared);
+    void configure_draw_description(const scene::Storage& scene, const DrawPacket& packet,
+                                    const RenderItem& item, const RenderPass& pass,
+                                    PreparedDraw& prepared) const;
     [[nodiscard]] std::uint64_t
     count_material_switches(const std::vector<PreparedDraw>& prepared) const noexcept;
     [[nodiscard]] Result<std::size_t> cached_draw_packet_index(const scene::Storage& scene,
@@ -255,8 +293,7 @@ class Renderer final {
     std::unique_ptr<StudioEnvironmentSource> environment_source_;
     std::unique_ptr<PipelineResources> pipelines_;
     std::unique_ptr<CacheState> cache_;
-    std::unique_ptr<EnvironmentResources> environment_;
-    std::unique_ptr<EnvironmentPreparation> environment_preparation_;
+    std::array<EnvironmentSlot, 3> environments_;
 };
 
 } // namespace elf3d::renderer

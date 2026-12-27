@@ -131,6 +131,66 @@ metadata_cursor(const DocumentWriteSource& reader, DocumentView document, Export
                      "File writer frame does not match its current request"};
     return header;
 }
+[[nodiscard]] Result<void> advance_to_request(ExportFileWriter& writer)
+{
+    // Speculative input must never drive the owner past output planning or commit.
+    while (!writer.ready() && !writer.request() &&
+           writer.progress().phase < ModelWritePhase::json) {
+        const auto advanced = writer.advance({});
+        if (!advanced)
+            return advanced.error();
+    }
+    return {};
+}
+[[nodiscard]] Result<WriteSdkPacketHeader> decode_window_frame(std::span<const std::byte> packet,
+                                                               const ModelWriteSource& source)
+{
+    if (packet.size() < sizeof(WriteSdkPacketHeader))
+        return Error{ErrorCode::invalid_argument, "Truncated file writer window"};
+    WriteSdkPacketHeader frame;
+    std::memcpy(&frame, packet.data(), sizeof(frame));
+    if (frame.chunk.bytes > packet.size() - sizeof(frame) ||
+        frame.chunk.bytes > write_source_chunk_bytes)
+        return Error{ErrorCode::invalid_argument, "Invalid file writer window frame"};
+    const auto address = WriteSdkAccess::decode(frame.request, source);
+    if (!address)
+        return address.error();
+    return frame;
+}
+[[nodiscard]] Result<ModelWriteInputBatch> read_window_frames(const ModelWriteSource& source,
+                                                              DocumentView document,
+                                                              ExportFileRequest current,
+                                                              std::span<std::byte> destination)
+{
+    const auto input = WriteSdkAccess::reader(source);
+    auto cursor = metadata_cursor(input, document, current);
+    if (!cursor)
+        return cursor.error();
+    destination = destination.first(std::min(destination.size(), model_write_packet_limit));
+    ModelWriteInputBatch result;
+    for (unsigned frames = 0; frames < 2048; ++frames) {
+        auto remaining = destination.subspan(result.bytes);
+        if (remaining.size() < sizeof(WriteSdkPacketHeader) + sizeof(WriteSourceRecord))
+            break;
+        auto payload = remaining.subspan(sizeof(WriteSdkPacketHeader));
+        auto frame = read_frame(input, document, current, payload);
+        if (!frame)
+            return frame.error();
+        frame.value().request = WriteSdkAccess::encode(current, source);
+        std::memcpy(remaining.data(), &frame.value(), sizeof(WriteSdkPacketHeader));
+        result.bytes += sizeof(WriteSdkPacketHeader) + frame.value().chunk.bytes;
+        auto next = next_request(current, frame.value(), payload.first(frame.value().chunk.bytes),
+                                 cursor.value());
+        if (!next)
+            return next.error();
+        const bool continues = next.value();
+        result.continuation =
+            continues ? std::optional{WriteSdkAccess::encode(current, source)} : std::nullopt;
+        if (!continues)
+            break;
+    }
+    return result;
+}
 } // namespace
 Result<std::size_t> WriteSdkAccess::read(const ModelWriteSource& source, DocumentView document,
                                          ModelWriteInputRequest request,
@@ -197,5 +257,49 @@ Result<void> WriteSdkAccess::provide(ExportFileWriter& writer, const ModelWriteS
         packet = packet.subspan(size);
     }
     return {};
+}
+
+Result<ModelWriteInputBatch> WriteSdkAccess::read_window(const ModelWriteSource& source,
+                                                         DocumentView document,
+                                                         ModelWriteInputRequest request,
+                                                         std::span<std::byte> destination)
+{
+    auto decoded = decode(request, source);
+    if (!decoded)
+        return decoded.error();
+    if (destination.size() < model_write_packet_capacity)
+        return Error{ErrorCode::invalid_argument, "Write window storage is too small"};
+    const auto input = reader(source);
+    if (!input.matches(document))
+        return Error{ErrorCode::invalid_argument, "Write window source changed"};
+    return read_window_frames(source, document, decoded.value(), destination);
+}
+
+Result<ModelWriteInputDisposition> WriteSdkAccess::provide_window(ExportFileWriter& writer,
+                                                                  const ModelWriteSource& source,
+                                                                  std::span<const std::byte> packet)
+{
+    if (packet.empty() || packet.size() > model_write_packet_limit)
+        return Error{ErrorCode::invalid_argument, "File writer window size is invalid"};
+    while (!packet.empty()) {
+        const auto decoded = decode_window_frame(packet, source);
+        if (!decoded)
+            return decoded.error();
+        const auto frame = decoded.value();
+        const auto advanced = advance_to_request(writer);
+        if (!advanced)
+            return advanced.error();
+        const auto expected = writer.request();
+        if (!expected || frame.request != encode(*expected, source))
+            return ModelWriteInputDisposition::restart;
+        const auto provided =
+            provide_frame(writer, frame, packet.subspan(sizeof(frame), frame.chunk.bytes));
+        if (!provided) {
+            writer.reject_input(provided.error());
+            return provided.error();
+        }
+        packet = packet.subspan(sizeof(frame) + frame.chunk.bytes);
+    }
+    return ModelWriteInputDisposition::accepted;
 }
 } // namespace elf3d::model::detail

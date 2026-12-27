@@ -5,6 +5,19 @@
 #include <cmath>
 
 namespace elf3d::viewer {
+void complete_viewer_view_frame(ViewerAssembly& runtime) noexcept
+{
+    auto& rendering = runtime.rendering;
+    if (!rendering.viewport_rendered_this_frame)
+        return;
+    rendering.statistics = runtime.viewport->render_statistics();
+    rendering.framebuffer_valid = runtime.viewport->framebuffer_valid();
+    rendering.has_presented_image = rendering.framebuffer_valid && runtime.scene.is_imported();
+    rendering.presentation = ViewerViewPresentation::live;
+    rendering.previous_view_notice.clear();
+    rendering.viewport_rendered_this_frame = false;
+}
+
 bool viewer_scene_graphics_ready(const ViewerRenderingState& rendering,
                                  const SceneSession& scene) noexcept
 {

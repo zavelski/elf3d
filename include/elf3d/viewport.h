@@ -57,12 +57,17 @@ class ELF3D_API Viewport final {
 
     void set_environment_lighting(const EnvironmentLighting& lighting) noexcept;
     [[nodiscard]] EnvironmentLighting environment_lighting() const noexcept;
+    void set_environment_preset(EnvironmentPreset preset) noexcept;
+    [[nodiscard]] EnvironmentPreset environment_preset() const noexcept;
 
     void set_display_transform(const DisplayTransform& transform) noexcept;
     [[nodiscard]] DisplayTransform display_transform() const noexcept;
 
     void set_render_shading_mode(RenderShadingMode mode) noexcept;
     [[nodiscard]] RenderShadingMode render_shading_mode() const noexcept;
+    // Copies validated values transactionally. Identical values preserve render revision.
+    [[nodiscard]] Result<void> set_render_style(const RenderStyleOptions& style) noexcept;
+    [[nodiscard]] RenderStyleOptions render_style() const noexcept;
     // View-local override: enabled respects material sidedness; disabled draws
     // both faces. Picking and navigation depth use the same setting. Materials
     // in the Document remain unchanged. Changing it invalidates retained frames.
@@ -115,6 +120,13 @@ class ELF3D_API Viewport final {
     select_at(const Scene& scene, EntityId camera_entity, Float2 position_pixels) noexcept;
     [[nodiscard]] Result<void> set_selected_entity(const Scene& scene,
                                                    EntityId selected_entity) noexcept;
+    // Copies and validates roots transactionally; duplicates keep first occurrence.
+    // The first retained root is primary. Empty clears; entity and primitive
+    // domains are exclusive. Readback exposes roots, not all subtree descendants.
+    [[nodiscard]] Result<void> set_selected_entities(const Scene& scene,
+                                                     std::span<const EntityId> roots) noexcept;
+    [[nodiscard]] std::size_t selected_entity_count() const noexcept;
+    [[nodiscard]] Result<EntityId> selected_entity_at(std::size_t index) const noexcept;
     void clear_selection() noexcept;
     [[nodiscard]] bool has_selection() const noexcept;
     [[nodiscard]] std::optional<EntityId> selected_entity() const noexcept;

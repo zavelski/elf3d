@@ -39,18 +39,20 @@ constexpr auto layout =
                        : Result<void>{failure("Pipeline retirement is not idempotent")};
         }
     }
-    return failure("Pipeline retirement did not release its three native owners");
+    return failure("Pipeline retirement did not release its four native owners");
 }
 [[nodiscard]] Result<void> check_failure(Device& device, std::string_view vertex,
-                                         std::string_view fragment, Phase expected)
+                                         std::string_view fragment, Phase expected,
+                                         std::string_view geometry = {})
 {
-    auto created = device.begin_graphics_pipeline({vertex, fragment, layout});
+    auto created = device.begin_graphics_pipeline(
+        {vertex, fragment, layout, ShaderPipelineKind::core, geometry});
     if (!created)
         return created.error();
     auto& preparation = *created.value();
     if (preparation.take_pipeline())
         return failure("Incomplete native pipeline was adopted");
-    for (std::size_t unit = 0; unit < 128; ++unit) {
+    for (std::size_t unit = 0; unit < 256; ++unit) {
         const auto request = preparation.request();
         if (!request)
             return request.error();
@@ -68,7 +70,8 @@ constexpr auto layout =
 }
 void count_phase(Phase phase, std::array<std::size_t, 3>& counts)
 {
-    if (phase == Phase::vertex_compile || phase == Phase::fragment_compile)
+    if (phase == Phase::vertex_compile || phase == Phase::fragment_compile ||
+        phase == Phase::geometry_compile)
         ++counts[0];
     if (phase == Phase::uniforms)
         ++counts[1];
@@ -76,10 +79,11 @@ void count_phase(Phase phase, std::array<std::size_t, 3>& counts)
         ++counts[2];
 }
 [[nodiscard]] Result<void> adopt_ready(GraphicsPipelinePreparation& preparation,
-                                       const std::array<std::size_t, 3>& counts)
+                                       const std::array<std::size_t, 3>& counts, bool edges)
 {
     if (counts !=
-        std::array<std::size_t, 3>{2, backend::opengl::device_detail::pipeline_uniform_count(), 16})
+        std::array<std::size_t, 3>{edges ? 3U : 2U,
+                                   backend::opengl::device_detail::pipeline_uniform_count(), 16})
         return failure("Shader compilation/uniform work was not split into individual units");
     auto pipeline = preparation.take_pipeline();
     if (!pipeline || preparation.take_pipeline())
@@ -89,19 +93,25 @@ void count_phase(Phase phase, std::array<std::size_t, 3>& counts)
         return failure("Prepared pipeline did not own a linked OpenGL program");
     return {};
 }
-[[nodiscard]] Result<void> check_success(Device& device)
+[[nodiscard]] Result<void> check_success(Device& device, bool edges)
 {
     Result<std::unique_ptr<GraphicsPipelinePreparation>> created = [&]() {
-        // Both strings expire before the first native work unit.
+        // All source strings expire before the first native work unit.
         std::string vertex{renderer::main_vertex_shader_source()};
         std::string fragment{renderer::main_fragment_shader_source()};
-        return device.begin_graphics_pipeline({vertex, fragment, layout});
+        std::string geometry;
+        if (edges) {
+            fragment = renderer::triangle_edge_fragment_source(std::move(fragment));
+            geometry = renderer::triangle_geometry_shader_source();
+        }
+        return device.begin_graphics_pipeline(
+            {vertex, fragment, layout, ShaderPipelineKind::core, geometry});
     }();
     if (!created)
         return created.error();
     auto& preparation = *created.value();
     std::array<std::size_t, 3> counts{};
-    for (std::size_t unit = 0; unit < 128; ++unit) {
+    for (std::size_t unit = 0; unit < 256; ++unit) {
         const auto request = preparation.request();
         if (!request)
             return request.error();
@@ -112,16 +122,63 @@ void count_phase(Phase phase, std::array<std::size_t, 3>& counts)
             return failure("Shader step exceeded its native call bound");
         count_phase(request.value().phase, counts);
         if (step.value().ready)
-            return adopt_ready(preparation, counts);
+            return adopt_ready(preparation, counts, edges);
     }
     return failure("Native pipeline preparation did not finish");
+}
+Result<void> check_partial_geometry(Device& device)
+{
+    const auto source = renderer::triangle_geometry_shader_source();
+    auto created = device.begin_graphics_pipeline({renderer::main_vertex_shader_source(),
+                                                   renderer::main_fragment_shader_source(), layout,
+                                                   ShaderPipelineKind::core, source});
+    if (!created)
+        return created.error();
+    auto& preparation = *created.value();
+    for (unsigned unit = 0; unit < 64; ++unit) {
+        const auto request = preparation.request();
+        if (!request)
+            return request.error();
+        if (request.value().phase == Phase::attach_geometry)
+            return retire(preparation);
+        if (const auto advanced = preparation.advance(); !advanced)
+            return advanced.error();
+    }
+    return failure("Partial geometry preparation never reached attachment");
+}
+Result<void> check_geometry(Device& device)
+{
+    const auto vertex = renderer::main_vertex_shader_source();
+    const auto fragment = renderer::main_fragment_shader_source();
+    if (const auto ready = check_success(device, true); !ready)
+        return ready.error();
+    if (const auto bad = check_failure(device, vertex, fragment, Phase::geometry_status,
+                                       "#version 410 core\ninvalid");
+        !bad)
+        return bad.error();
+    // Force an explicit type mismatch across the vertex/geometry interface.
+    // A missing fragment varying alone is not a portable link-failure fixture.
+    constexpr auto mismatch_vertex = "#version 410 core\nout vec3 varying_value;\nvoid "
+                                     "main(){varying_value=vec3(1);gl_Position=vec4(0,0,0,1);}";
+    constexpr auto mismatch_geometry =
+        "#version 410 core\nlayout(triangles) in;layout(triangle_strip,max_vertices=3) out;\nin "
+        "vec4 varying_value[];out vec4 geometry_value;\nvoid main(){for(int "
+        "i=0;i<3;++i){geometry_value=varying_value[i];gl_Position=gl_in[i].gl_Position;EmitVertex()"
+        ";}EndPrimitive();}";
+    constexpr auto mismatch_fragment = "#version 410 core\nin vec4 geometry_value;out vec4 "
+                                       "color;\nvoid main(){color=geometry_value;}";
+    if (const auto bad = check_failure(device, mismatch_vertex, mismatch_fragment,
+                                       Phase::link_status, mismatch_geometry);
+        !bad)
+        return bad.error();
+    return check_partial_geometry(device);
 }
 } // namespace
 elf3d::Result<void> verify_staged_pipeline(elf3d::graphics::Device& device)
 {
     const auto vertex = renderer::main_vertex_shader_source();
     const auto fragment = renderer::main_fragment_shader_source();
-    if (const auto valid = check_success(device); !valid)
+    if (const auto valid = check_success(device, false); !valid)
         return valid.error();
     if (const auto bad =
             check_failure(device, "#version 410 core\ninvalid", fragment, Phase::vertex_status);
@@ -141,5 +198,7 @@ elf3d::Result<void> verify_staged_pipeline(elf3d::graphics::Device& device)
                              "main(){color=vec4(varying_value,1);}";
     if (const auto bad = check_failure(device, simple_vertex, missing, Phase::uniforms); !bad)
         return bad.error();
+    if (const auto edges = check_geometry(device); !edges)
+        return edges.error();
     return verify_auxiliary_preparation(device);
 }

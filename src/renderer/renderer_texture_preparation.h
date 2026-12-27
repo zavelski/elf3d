@@ -3,6 +3,7 @@
 
 #include <graphics/texture_preparation.h>
 #include <optional>
+#include <vector>
 
 namespace elf3d::renderer {
 struct TextureWorkBudget {
@@ -18,12 +19,15 @@ struct TextureWorkStep {
     bool progressed = false;
     bool ready = false;
     std::size_t texture_index = 0;
+    float lightmap_reference = 0;
     std::uint32_t completed_textures = 0;
 };
 struct TextureImagePreparation {
     graphics::TextureStorageDescription storage;
     std::unique_ptr<graphics::Texture2DPreparation> pending;
     std::unique_ptr<graphics::Texture2D> texture;
+    // Temporary high precision or restored compacted pixels on a cache miss.
+    std::vector<std::byte> restored_pixels;
     std::optional<Error> failure;
     GraphicsPreparationFailure attempt;
     std::size_t allocated_bytes = 0;

@@ -30,9 +30,16 @@ class ModelWriteInputRequest final {
 inline constexpr std::size_t model_write_packet_capacity = 64 * 1024 + 256;
 inline constexpr std::size_t model_write_packet_limit = 2 * 1024 * 1024;
 
+struct ModelWriteInputBatch {
+    std::size_t bytes = 0;
+    std::optional<ModelWriteInputRequest> continuation;
+};
+enum class ModelWriteInputDisposition { accepted, restart };
+
 // Small copyable source capability. Creation captures identity, revision and
 // counts only. Each read borrows the current Document on its owning thread and
-// writes a bounded owned packet (up to 64 metadata/stream advances per call).
+// writes a bounded owned packet (read packs up to 64 metadata/stream advances;
+// read_window additionally supports bounded speculative continuations).
 // Source replacement/mutation rejects reads.
 // Copies retain no Document, text, geometry or image owner.
 class ModelWriteSource final {
@@ -43,6 +50,13 @@ class ModelWriteSource final {
     [[nodiscard]] std::uint64_t document_revision() const noexcept;
     [[nodiscard]] Result<std::size_t> read(DocumentView document, ModelWriteInputRequest request,
                                            std::span<std::byte> destination) const noexcept;
+    // Bounded lookahead for independently driven owners. Includes up to 2048
+    // records across metadata and individual streams. Continuations
+    // are speculative: a writer repeat pass returns restart and its current
+    // input_request supersedes every queued packet from the previous window.
+    [[nodiscard]] Result<ModelWriteInputBatch>
+    read_window(DocumentView document, ModelWriteInputRequest request,
+                std::span<std::byte> destination) const noexcept;
 
   private:
     friend class model::detail::WriteSdkAccess;
@@ -103,7 +117,19 @@ class ModelFileWriter final {
            const ModelWriteOptions& options = {}) noexcept;
     [[nodiscard]] std::optional<ModelWriteInputRequest> input_request() const noexcept;
     [[nodiscard]] Result<void> provide(std::span<const std::byte> packet) noexcept;
+    // Drives intervening CPU-only phases while consuming this bounded packet.
+    // On restart discard unconsumed/queued window bytes and request fresh input.
+    // Malformed/foreign packets remain errors, never a restart.
+    [[nodiscard]] Result<ModelWriteInputDisposition>
+    provide_window(std::span<const std::byte> packet) noexcept;
     [[nodiscard]] Result<void> reject_input(Error error) noexcept;
+    // Optional, once at the start of the json phase, before advance. Resolves
+    // free external names for a new model. On repeat, only byte-identical
+    // resources can be reused. No existing resource is replaced. The returned
+    // primary path (if present, UTF-8) is borrowed until the next writer mutation.
+    // Continue to approve this set or cancel to discard staging. Commit rechecks
+    // the plan. Omitting this step retains the ordinary replacement policy.
+    [[nodiscard]] Result<std::span<const std::string_view>> plan_replacements() noexcept;
     [[nodiscard]] Result<void> advance(const ModelWriteAdvanceOptions& options = {}) noexcept;
     [[nodiscard]] bool ready() const noexcept;
     [[nodiscard]] ModelWriteProgress progress() const noexcept;

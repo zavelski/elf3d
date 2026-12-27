@@ -9,6 +9,7 @@
 #include "viewer_commands.hpp"
 #include "viewer_component_state.hpp"
 #include "viewer_scene_session.hpp"
+#include "viewer_selection_actions.hpp"
 #include "viewer_tools.hpp"
 
 namespace elf3d::viewer {
@@ -22,8 +23,7 @@ void build_rendering_panel(ImGuiID dockspace_id, ViewerFrameContext& state, Scen
                            const Viewport& viewport, ViewerCommandDispatcher& commands);
 void build_navigation_settings_window(ImGuiID dockspace_id, ViewerFrameContext& state,
                                       Viewport& viewport);
-void build_selection_panel(ImGuiID dockspace_id, ViewerFrameContext& state,
-                           const SceneSession& scene, Viewport& viewport, ToolCoordinator& tools);
+void build_selection_panel(ImGuiID dockspace_id, const SelectionActionContext& context);
 void build_measurement_panel(ImGuiID dockspace_id, ViewerFrameContext& state,
                              const SceneSession& scene, Viewport& viewport, ToolCoordinator& tools);
 void build_scene_hierarchy_panel(ViewerFrameContext& state, SceneSession& scene, Viewport& viewport,

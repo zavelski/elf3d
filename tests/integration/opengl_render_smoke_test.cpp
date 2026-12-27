@@ -1,4 +1,5 @@
 #include "engine_access.h"
+#include "foreign_state_checks.h"
 #include "mesh_preparation_checks.h"
 #include <elf3d/app/application.h>
 #include <elf3d/elf3d.h>
@@ -9,18 +10,20 @@
 #include <GLFW/glfw3.h>
 
 #include <array>
+#include <backend_opengl/backend_opengl.h>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
 bool verify_material_gpu_probes();
+bool verify_ambient_occlusion(elf3d::Engine& engine);
 std::optional<int> run_clearcoat_probe_command(int count, char** arguments);
-bool verify_transmission_rendering(elf3d::Engine& engine);
 
 #if defined(_MSC_VER) && defined(_DEBUG)
 int run_scene_allocation_failure(elf3d::Engine& engine, elf3d::Scene& scene, elf3d::EntityId entity,
@@ -60,160 +63,6 @@ struct SmokeAssets {
     elf3d::MaterialHandle green;
 };
 
-struct ForeignGlState {
-    GLint draw_framebuffer = 0;
-    GLint read_framebuffer = 0;
-    std::array<GLint, 4> viewport{};
-    GLint program = 0;
-    GLint vertex_array = 0;
-    GLint active_texture = 0;
-    std::array<GLint, 16> textures_2d{};
-    std::array<GLint, 16> textures_cube{};
-    std::array<GLint, 16> samplers{};
-    GLboolean blend = GL_FALSE;
-    GLboolean depth_test = GL_FALSE;
-    GLboolean cull_face = GL_FALSE;
-    std::array<GLboolean, 4> color_mask{};
-    GLboolean depth_mask = GL_FALSE;
-
-    bool operator==(const ForeignGlState&) const = default;
-};
-
-class ForeignGlObjects final {
-  public:
-    ~ForeignGlObjects()
-    {
-        glUseProgram(0);
-        glBindVertexArray(0);
-        for (std::size_t index = 0; index < 16; ++index) {
-            glActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(index));
-            glBindTexture(GL_TEXTURE_2D, 0);
-            glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
-            glBindSampler(static_cast<GLuint>(index), 0);
-        }
-        glActiveTexture(GL_TEXTURE0);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glDeleteTextures(1, &texture_2d);
-        glDeleteTextures(1, &texture_cube);
-        glDeleteSamplers(16, samplers.data());
-        glDeleteVertexArrays(1, &vertex_array);
-        glDeleteFramebuffers(1, &framebuffer);
-        glDeleteProgram(program);
-    }
-
-    ForeignGlObjects(const ForeignGlObjects&) = delete;
-    ForeignGlObjects& operator=(const ForeignGlObjects&) = delete;
-
-    GLuint framebuffer = 0;
-    GLuint vertex_array = 0;
-    GLuint texture_2d = 0;
-    GLuint texture_cube = 0;
-    GLuint program = 0;
-    std::array<GLuint, 16> samplers{};
-
-    ForeignGlObjects() = default;
-};
-
-[[nodiscard]] GLuint compile_foreign_shader(GLenum type, const char* source) noexcept
-{
-    const GLuint shader = glCreateShader(type);
-    glShaderSource(shader, 1, &source, nullptr);
-    glCompileShader(shader);
-    GLint compiled = GL_FALSE;
-    glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
-    if (compiled != GL_TRUE) {
-        glDeleteShader(shader);
-        return 0;
-    }
-    return shader;
-}
-
-[[nodiscard]] GLuint create_foreign_program() noexcept
-{
-    constexpr const char* vertex_source =
-        "#version 410 core\nvoid main(){gl_Position=vec4(0.0,0.0,0.0,1.0);}";
-    constexpr const char* fragment_source =
-        "#version 410 core\nout vec4 color;void main(){color=vec4(1.0);}";
-    const GLuint vertex = compile_foreign_shader(GL_VERTEX_SHADER, vertex_source);
-    const GLuint fragment = compile_foreign_shader(GL_FRAGMENT_SHADER, fragment_source);
-    if (vertex == 0 || fragment == 0) {
-        glDeleteShader(vertex);
-        glDeleteShader(fragment);
-        return 0;
-    }
-
-    const GLuint program = glCreateProgram();
-    glAttachShader(program, vertex);
-    glAttachShader(program, fragment);
-    glLinkProgram(program);
-    glDeleteShader(vertex);
-    glDeleteShader(fragment);
-    GLint linked = GL_FALSE;
-    glGetProgramiv(program, GL_LINK_STATUS, &linked);
-    if (linked != GL_TRUE) {
-        glDeleteProgram(program);
-        return 0;
-    }
-    return program;
-}
-
-[[nodiscard]] ForeignGlState capture_foreign_state() noexcept
-{
-    ForeignGlState state;
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &state.draw_framebuffer);
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &state.read_framebuffer);
-    glGetIntegerv(GL_VIEWPORT, state.viewport.data());
-    glGetIntegerv(GL_CURRENT_PROGRAM, &state.program);
-    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &state.vertex_array);
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &state.active_texture);
-    for (std::size_t index = 0; index < state.textures_2d.size(); ++index) {
-        glActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(index));
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &state.textures_2d[index]);
-        glGetIntegerv(GL_TEXTURE_BINDING_CUBE_MAP, &state.textures_cube[index]);
-        glGetIntegeri_v(GL_SAMPLER_BINDING, static_cast<GLuint>(index), &state.samplers[index]);
-    }
-    glActiveTexture(static_cast<GLenum>(state.active_texture));
-    state.blend = glIsEnabled(GL_BLEND);
-    state.depth_test = glIsEnabled(GL_DEPTH_TEST);
-    state.cull_face = glIsEnabled(GL_CULL_FACE);
-    glGetBooleanv(GL_COLOR_WRITEMASK, state.color_mask.data());
-    glGetBooleanv(GL_DEPTH_WRITEMASK, &state.depth_mask);
-    return state;
-}
-
-[[nodiscard]] bool configure_foreign_state(ForeignGlObjects& objects) noexcept
-{
-    glGenFramebuffers(1, &objects.framebuffer);
-    glGenVertexArrays(1, &objects.vertex_array);
-    glGenTextures(1, &objects.texture_2d);
-    glGenTextures(1, &objects.texture_cube);
-    glGenSamplers(16, objects.samplers.data());
-    glSamplerParameteri(objects.samplers.front(), GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    objects.program = create_foreign_program();
-    if (objects.framebuffer == 0 || objects.vertex_array == 0 || objects.texture_2d == 0 ||
-        objects.texture_cube == 0 || objects.program == 0 || objects.samplers.front() == 0) {
-        return false;
-    }
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, objects.framebuffer);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, objects.framebuffer);
-    glViewport(3, 4, 17, 19);
-    glUseProgram(objects.program);
-    glBindVertexArray(objects.vertex_array);
-    for (std::size_t index = 0; index < 16; ++index) {
-        glActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(index));
-        glBindTexture(GL_TEXTURE_2D, objects.texture_2d);
-        glBindTexture(GL_TEXTURE_CUBE_MAP, objects.texture_cube);
-        glBindSampler(static_cast<GLuint>(index), objects.samplers[index]);
-    }
-    glActiveTexture(GL_TEXTURE2);
-    glEnable(GL_BLEND);
-    glDisable(GL_DEPTH_TEST);
-    glEnable(GL_CULL_FACE);
-    glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_TRUE);
-    glDepthMask(GL_FALSE);
-    return glGetError() == GL_NO_ERROR;
-}
-
 [[nodiscard]] int create_public_objects(elf3d::Engine& engine, SmokeFixture& fixture)
 {
     elf3d::Result<std::unique_ptr<elf3d::Scene>> scene_result = engine.create_scene();
@@ -227,11 +76,11 @@ class ForeignGlObjects final {
     return 0;
 }
 
-[[nodiscard]] int create_scene_assets(elf3d::Scene& scene, SmokeAssets& assets)
+[[nodiscard]] int create_scene_assets(elf3d::Scene& scene, SmokeAssets& assets, float tilt = 0.0F)
 {
     const std::array<elf3d::VertexPositionNormal, 3> vertices{{
-        {{-2.0F, -2.0F, 0.0F}, {0.0F, 0.0F, 1.0F}},
-        {{2.0F, -2.0F, 0.0F}, {0.0F, 0.0F, 1.0F}},
+        {{-2.0F, -2.0F, -tilt}, {0.0F, 0.0F, 1.0F}},
+        {{2.0F, -2.0F, tilt}, {0.0F, 0.0F, 1.0F}},
         {{0.0F, 2.0F, 0.0F}, {0.0F, 0.0F, 1.0F}},
     }};
     const std::array<std::uint32_t, 3> indices{{0, 1, 2}};
@@ -276,6 +125,145 @@ class ForeignGlObjects final {
     return 0;
 }
 
+struct DepthPairFixture {
+    SmokeFixture view;
+    elf3d::EntityId red;
+    elf3d::EntityId green;
+    std::array<std::uint8_t, 64U * 64U * 4U> pixels{};
+};
+
+struct DepthPairCase {
+    float gap;
+    float tilt;
+    std::span<const float> distances;
+    unsigned samples;
+    bool require_all;
+};
+
+[[nodiscard]] bool prepare_depth_pair(elf3d::Engine& engine, DepthPairFixture& fixture, float tilt)
+{
+    SmokeAssets assets;
+    if (create_public_objects(engine, fixture.view) ||
+        create_scene_assets(*fixture.view.scene, assets, tilt)) {
+        return false;
+    }
+    auto& scene = *fixture.view.scene;
+    elf3d::MaterialDescription opaque;
+    opaque.unlit = true;
+    opaque.base_color = {1, 0, 0, 1};
+    if (!scene.set_material_description(assets.red, opaque))
+        return false;
+    opaque.base_color = {0, 1, 0, 1};
+    if (!scene.set_material_description(assets.green, opaque))
+        return false;
+    const auto red = scene.create_model_entity(assets.mesh, assets.red);
+    const auto green = scene.create_model_entity(assets.mesh, assets.green);
+    const auto camera =
+        scene.create_perspective_camera_entity({.near_plane = 0.005F, .far_plane = 1000.0F});
+    if (!camera || !red || !green)
+        return false;
+    fixture.red = red.value();
+    fixture.green = green.value();
+    fixture.view.camera = camera.value();
+    return true;
+}
+
+[[nodiscard]] std::optional<bool> check_depth_order(DepthPairFixture& fixture, float z, float gap,
+                                                    bool red_nearer)
+{
+    elf3d::Transform nearer;
+    nearer.translation.z = z;
+    auto farther = nearer;
+    farther.translation.z -= gap;
+    auto& scene = *fixture.view.scene;
+    auto& viewport = *fixture.view.viewport;
+    if (!scene.set_local_transform(fixture.red, red_nearer ? nearer : farther) ||
+        !scene.set_local_transform(fixture.green, red_nearer ? farther : nearer) ||
+        !viewport.render(scene, fixture.view.camera) ||
+        !viewport.read_color_pixels(fixture.pixels)) {
+        return std::nullopt;
+    }
+    constexpr std::size_t center = ((32U * 64U) + 32U) * 4U;
+    const std::uint8_t r = fixture.pixels[center];
+    const std::uint8_t g = fixture.pixels[center + 1U];
+    if (r == g || fixture.pixels[center + 2U] > 4U)
+        return std::nullopt;
+    return (r > g) == red_nearer;
+}
+
+[[nodiscard]] bool verify_depth_pair_distance(DepthPairFixture& fixture, const DepthPairCase& test,
+                                              float distance)
+{
+    unsigned passed = 0;
+    for (unsigned sample = 0; sample < test.samples; ++sample) {
+        const float z = -distance - static_cast<float>(sample) * 0.000317F;
+        const auto red_nearer = check_depth_order(fixture, z, test.gap, true);
+        const auto green_nearer = check_depth_order(fixture, z, test.gap, false);
+        if (!red_nearer || !green_nearer)
+            return false;
+        if (*red_nearer && *green_nearer)
+            ++passed;
+    }
+    std::cout << "Depth pairs at " << distance << " m (gap " << test.gap << " m, tilt " << test.tilt
+              << "): " << passed << "/" << test.samples << '\n';
+    return !test.require_all || passed == test.samples;
+}
+
+[[nodiscard]] bool verify_depth_pairs(elf3d::Engine& engine, const DepthPairCase& test)
+{
+    DepthPairFixture fixture;
+    if (!prepare_depth_pair(engine, fixture, test.tilt))
+        return false;
+    for (const float distance : test.distances) {
+        if (!verify_depth_pair_distance(fixture, test, distance))
+            return false;
+    }
+
+    auto& viewport = *fixture.view.viewport;
+    // Keep the sample inside the triangle even in the half-resolution ID target.
+    const auto picked = viewport.pick(*fixture.view.scene, fixture.view.camera, {33, 33});
+    const auto picking = viewport.picking_statistics();
+    if (!picked || !picked.value() || !picking || picking.value().latest_gpu_hits != 1)
+        return false;
+    return !test.require_all || picked.value()->entity == fixture.green;
+}
+
+elf3d::detail::GraphicsProcedure load_without_clip_control(const char* name) noexcept
+{
+    return std::string_view{name} == "glClipControl" ? nullptr : load_opengl_procedure(name);
+}
+
+[[nodiscard]] bool verify_forward_occlusion()
+{
+    const auto forced = elf3d::detail::EngineAccess::create({load_opengl_procedure}, true);
+    return forced && !elf3d::detail::EngineAccess::viewport_uses_reversed_z(*forced.value()) &&
+           verify_ambient_occlusion(*forced.value());
+}
+
+[[nodiscard]] bool verify_depth_modes(elf3d::Engine& engine, bool viewport_uses_reversed_z)
+{
+    using elf3d::backend::opengl::create_device;
+    using elf3d::math::DepthConvention;
+    const auto fallback = create_device({load_without_clip_control});
+    if (!fallback || fallback.value()->depth_convention() != DepthConvention::forward)
+        return false;
+    const auto current = create_device({load_opengl_procedure});
+    if (!current)
+        return false;
+    const bool reversed = current.value()->depth_convention() == DepthConvention::reversed;
+    if (reversed != viewport_uses_reversed_z)
+        return false;
+    std::cout << "Depth mode: " << (reversed ? "reversed D32F" : "forward D24") << '\n';
+    if (!verify_forward_occlusion())
+        return false;
+    constexpr std::array distances{2.0F, 5.0F, 10.0F, 50.0F};
+    constexpr std::array close{2.0F};
+    constexpr std::array moderate{5.0F};
+    return verify_depth_pairs(engine, {0.000021F, 0.0F, distances, 32, reversed}) &&
+           verify_depth_pairs(engine, {0.000010F, 0.25F, close, 4, reversed}) &&
+           verify_depth_pairs(engine, {0.001F, -0.5F, moderate, 4, true});
+}
+
 [[nodiscard]] int verify_camera_role_errors(SmokeFixture& fixture)
 {
     const elf3d::Result<void> navigation = fixture.viewport->update_navigation(
@@ -300,36 +288,6 @@ class ForeignGlObjects final {
         fixture.viewport->render(*fixture.scene, fixture.non_camera_entity);
     if (rendered || rendered.error().code() != elf3d::ErrorCode::entity_has_no_camera) {
         return fail(23, "Viewport rendering accepted a non-camera entity");
-    }
-    return 0;
-}
-
-[[nodiscard]] int verify_foreign_state_preserved(elf3d::Engine& engine, SmokeFixture& fixture)
-{
-    ForeignGlObjects objects;
-    if (!configure_foreign_state(objects)) {
-        return fail(24, "OpenGL smoke test failed to configure foreign host state");
-    }
-
-    const ForeignGlState expected = capture_foreign_state();
-    if (!verify_transmission_rendering(engine) || capture_foreign_state() != expected)
-        return fail(25, "Transmission did not preserve foreign OpenGL state");
-
-    const elf3d::Result<void> render = fixture.viewport->render(*fixture.scene, fixture.camera);
-    if (!render || capture_foreign_state() != expected) {
-        return fail(25, "Viewport rendering did not preserve foreign OpenGL state");
-    }
-
-    const elf3d::Result<std::optional<elf3d::PickHit>> pick =
-        fixture.viewport->pick(*fixture.scene, fixture.camera, {32.0F, 32.0F});
-    if (!pick || capture_foreign_state() != expected) {
-        return fail(26, "Viewport picking did not preserve foreign OpenGL state");
-    }
-
-    const elf3d::Result<elf3d::detail::NativeTextureView> texture =
-        elf3d::detail::EngineAccess::native_texture_view(engine, fixture.viewport->color_texture());
-    if (!texture || capture_foreign_state() != expected) {
-        return fail(27, "Viewport display resolve did not preserve foreign OpenGL state");
     }
     return 0;
 }
@@ -373,8 +331,18 @@ struct NormalMapPixelSample final {
     elf3d::RenderStatistics statistics;
 };
 
+[[nodiscard]] bool verify_cached_pixel(elf3d::Engine& engine, SmokeFixture& fixture,
+                                       const std::array<std::uint8_t, 4>& pixel)
+{
+    fixture.scene->release_decoded_image_pixels();
+    return fixture.viewport->render(*fixture.scene, fixture.camera) &&
+           fixture.viewport->render_statistics().gpu_texture_uploads == 0 &&
+           read_center_pixel(engine, fixture) == pixel;
+}
+
 [[nodiscard]] std::optional<NormalMapPixelSample>
-render_normal_map_fixture(elf3d::Engine& engine, const std::filesystem::path& path)
+render_normal_map_fixture(elf3d::Engine& engine, const std::filesystem::path& path,
+                          bool restore = false)
 {
     auto loaded = engine.load_scene(path.string());
     auto viewport = engine.create_viewport({64U, 64U});
@@ -398,6 +366,9 @@ render_normal_map_fixture(elf3d::Engine& engine, const std::filesystem::path& pa
     elf3d::EnvironmentLighting environment;
     environment.intensity = 0.0F;
     fixture_viewport->set_environment_lighting(environment);
+    // A new Scene with no existing GPU variant forces restoration from the source.
+    if (restore)
+        scene->release_decoded_image_pixels();
     if (!fixture_viewport->render(*scene, camera.value())) {
         return std::nullopt;
     }
@@ -406,7 +377,10 @@ render_normal_map_fixture(elf3d::Engine& engine, const std::filesystem::path& pa
     if (!pixel) {
         return std::nullopt;
     }
-    return NormalMapPixelSample{*pixel, fixture.viewport->render_statistics()};
+    const auto statistics = fixture.viewport->render_statistics();
+    if (statistics.gpu_texture_uploads && !verify_cached_pixel(engine, fixture, *pixel))
+        return std::nullopt;
+    return NormalMapPixelSample{*pixel, statistics};
 }
 
 [[nodiscard]] unsigned pixel_rgb_difference(const std::array<std::uint8_t, 4>& first,
@@ -420,6 +394,13 @@ render_normal_map_fixture(elf3d::Engine& engine, const std::filesystem::path& pa
     return difference;
 }
 
+[[nodiscard]] bool verify_texture_restore(const std::optional<NormalMapPixelSample>& expected,
+                                          const std::optional<NormalMapPixelSample>& restored)
+{
+    return expected && restored && restored->statistics.gpu_texture_uploads == 1 &&
+           restored->pixel == expected->pixel;
+}
+
 [[nodiscard]] int verify_tangent_space_normal_mapping(elf3d::Engine& engine)
 {
     const std::filesystem::path fixtures =
@@ -427,8 +408,11 @@ render_normal_map_fixture(elf3d::Engine& engine, const std::filesystem::path& pa
     const auto geometric = render_normal_map_fixture(engine, fixtures / "geometric.gltf");
     const auto flat = render_normal_map_fixture(engine, fixtures / "flat.gltf");
     const auto tilted = render_normal_map_fixture(engine, fixtures / "tilted.gltf");
+    const auto restored = render_normal_map_fixture(engine, fixtures / "tilted.gltf", true);
     const auto scale_zero = render_normal_map_fixture(engine, fixtures / "scale_zero.gltf");
-    if (!geometric || !flat || !tilted || !scale_zero) {
+    if (!verify_texture_restore(tilted, restored))
+        return fail(38, "Normal-map texture restoration changed the rendered pixel");
+    if (!geometric || !flat || !scale_zero) {
         return fail(38, "Normal-map pixel fixtures could not be rendered");
     }
     if (pixel_rgb_difference(geometric->pixel, flat->pixel) > 6U ||
@@ -664,6 +648,7 @@ class SmokeApplication final : public elf3d::Application {
     }
     elf3d::Result<void> start(elf3d::ApplicationContext& context) noexcept override
     {
+        viewport_uses_reversed_z_ = context.graphics_context().viewport_uses_reversed_z;
         // Native backend probes borrow the framework context and never own its lifecycle.
         if (!verify_material_gpu_probes())
             return error("Numerical material GPU probe failed");
@@ -728,7 +713,9 @@ class SmokeApplication final : public elf3d::Application {
     bool verify_initial_frame(elf3d::Engine& engine) noexcept
     {
         return verify_rendered_pixel(engine, fixture_) == 0 &&
-               verify_foreign_state_preserved(engine, fixture_) == 0 &&
+               verify_depth_modes(engine, viewport_uses_reversed_z_) &&
+               verify_foreign_state_preserved(engine, *fixture_.scene, *fixture_.viewport,
+                                              fixture_.camera) == 0 &&
                verify_foreign_timer_query_preserved(fixture_) == 0 &&
                verify_tangent_space_normal_mapping(engine) == 0 &&
                verify_lazy_display_invalidation(engine, fixture_) == 0 &&
@@ -743,6 +730,7 @@ class SmokeApplication final : public elf3d::Application {
     SmokeFixture fixture_;
     unsigned attempt_ = 0;
     bool passed_ = false;
+    bool viewport_uses_reversed_z_ = false;
 };
 
 } // namespace

@@ -263,9 +263,16 @@ Engine::~Engine() noexcept = default;
 Result<std::unique_ptr<Engine>>
 detail::EngineAccess::create(const detail::EngineCreateOptions& options) noexcept
 {
+    return create(options, false);
+}
+
+Result<std::unique_ptr<Engine>>
+detail::EngineAccess::create(const detail::EngineCreateOptions& options,
+                             bool force_d24_depth_buffer) noexcept
+{
     try {
         Result<std::unique_ptr<graphics::Device>> device_result = backend::opengl::create_device(
-            backend::opengl::DeviceOptions{options.load_opengl_procedure});
+            backend::opengl::DeviceOptions{options.load_opengl_procedure, force_d24_depth_buffer});
 
         if (!device_result) {
             return device_result.error();
@@ -286,6 +293,12 @@ detail::EngineAccess::create(const detail::EngineCreateOptions& options) noexcep
     } catch (...) {
         fatal_unexpected_boundary_exception();
     }
+}
+
+bool detail::EngineAccess::viewport_uses_reversed_z(const Engine& engine) noexcept
+{
+    return engine.impl_ && engine.impl_->renderer &&
+           engine.impl_->renderer->device().depth_convention() == math::DepthConvention::reversed;
 }
 
 GraphicsBackend Engine::graphics_backend() const noexcept

@@ -40,8 +40,16 @@ namespace {
 [[nodiscard]] Float3 standard_tone_mapping(Float3 color) noexcept
 {
     constexpr float calibration = 1.590579F;
-    return {1.0F - std::exp2(-calibration * color.x), 1.0F - std::exp2(-calibration * color.y),
-            1.0F - std::exp2(-calibration * color.z)};
+    const Float3 mapped{1.0F - std::exp2(-calibration * color.x),
+                        1.0F - std::exp2(-calibration * color.y),
+                        1.0F - std::exp2(-calibration * color.z)};
+    // Match the display shader. One gain preserves RGB ratios and fades to unity at both ends.
+    constexpr float shadow_limit = 0.04F;
+    const float peak = std::max(mapped.x, std::max(mapped.y, mapped.z));
+    const float t = std::sqrt(std::clamp(peak / shadow_limit, 0.0F, 1.0F));
+    const float fade = 1.0F - t;
+    const float gain = 1.0F + 14.0F * t * fade * fade * fade;
+    return {mapped.x * gain, mapped.y * gain, mapped.z * gain};
 }
 
 } // namespace

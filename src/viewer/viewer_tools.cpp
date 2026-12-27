@@ -24,7 +24,7 @@ namespace {
     return x * x + y * y;
 }
 
-[[nodiscard]] bool requests_direct_selection(const ToolUpdateContext& context,
+[[nodiscard]] bool requests_direct_selection(const ToolUpdateInput& context,
                                              ViewerTool active_tool) noexcept
 {
     return active_tool == ViewerTool::selection && context.modifiers.control;
@@ -92,7 +92,8 @@ void ToolCoordinator::clear_scene(SceneId scene) noexcept
     primary_press_position_.reset();
 }
 
-Result<void> ToolCoordinator::update(const ToolUpdateContext& context) noexcept
+Result<void> ToolCoordinator::update(Scene& scene, Viewport& viewport,
+                                     const ToolUpdateInput& context) noexcept
 {
     const InputTransition& primary =
         context.input.buttons[static_cast<std::size_t>(InputButton::left)];
@@ -102,20 +103,24 @@ Result<void> ToolCoordinator::update(const ToolUpdateContext& context) noexcept
 
     const float click_threshold = selection_.settings().click_drag_threshold_pixels;
     if (primary.down && primary_press_position_.has_value() &&
-        pointer_distance_squared(*primary_press_position_, context.input.pointer_position_pixels) >
-            click_threshold * click_threshold) {
+        (context.camera_moved ||
+         pointer_distance_squared(*primary_press_position_, context.input.pointer_position_pixels) >
+             click_threshold * click_threshold)) {
         primary_press_position_.reset();
     }
+
     if (primary.released) {
-        const Result<void> release = handle_primary_release(context);
+        const Result<void> release = handle_primary_release(scene, viewport, context);
         if (!release) {
             return release.error();
         }
     }
-    return update_measurement_preview(context, primary.down);
+
+    return update_measurement_preview(scene, viewport, context, primary.down);
 }
 
-Result<void> ToolCoordinator::handle_primary_release(const ToolUpdateContext& context) noexcept
+Result<void> ToolCoordinator::handle_primary_release(Scene& scene, Viewport& viewport,
+                                                     const ToolUpdateInput& context) noexcept
 {
     const bool is_click = primary_press_position_.has_value() && context.input.hovered &&
                           !context.navigation_captured;
@@ -123,39 +128,43 @@ Result<void> ToolCoordinator::handle_primary_release(const ToolUpdateContext& co
     if (!is_click) {
         return {};
     }
+
     if (requests_direct_selection(context, active_tool_)) {
         if (!context.selection_changes_allowed) {
             return {};
         }
         const Result<std::optional<PickHit>> selected =
-            selection_.select_at(context.scene, context.viewport, context.camera,
+            selection_.select_at(scene, viewport, context.camera,
                                  context.input.pointer_position_pixels, context.modifiers.shift);
         return selected ? Result<void>{} : Result<void>{selected.error()};
     }
 
     Result<std::optional<PickHit>> hit =
-        context.viewport.pick(context.scene, context.camera, context.input.pointer_position_pixels);
+        viewport.pick(scene, context.camera, context.input.pointer_position_pixels);
     if (!hit || !hit.value().has_value()) {
         return hit ? Result<void>{} : Result<void>{hit.error()};
     }
-    return apply_primary_hit(context, *hit.value());
+
+    return apply_primary_hit(scene, viewport, context, *hit.value());
 }
 
-Result<void> ToolCoordinator::apply_primary_hit(const ToolUpdateContext& context,
+Result<void> ToolCoordinator::apply_primary_hit(Scene& scene, Viewport& viewport,
+                                                const ToolUpdateInput& context,
                                                 const PickHit& hit) noexcept
 {
     if (active_tool_ == ViewerTool::distance_measurement) {
-        return measurement_.place_hit(context.scene, hit);
+        return measurement_.place_hit(scene, hit);
     }
     if (context.modifiers.shift) {
         return context.selection_changes_allowed
-                   ? context.scene.set_entity_local_visibility(hit.entity, false)
+                   ? scene.set_entity_local_visibility(hit.entity, false)
                    : Result<void>{};
     }
-    return context.viewport.set_examine_pivot(context.scene, context.camera, hit.world_position);
+    return viewport.set_examine_pivot(scene, context.camera, hit.world_position);
 }
 
-Result<void> ToolCoordinator::update_measurement_preview(const ToolUpdateContext& context,
+Result<void> ToolCoordinator::update_measurement_preview(Scene& scene, Viewport& viewport,
+                                                         const ToolUpdateInput& context,
                                                          bool primary_down) noexcept
 {
     if (active_tool_ != ViewerTool::distance_measurement) {
@@ -165,18 +174,17 @@ Result<void> ToolCoordinator::update_measurement_preview(const ToolUpdateContext
 
     const bool preview_allowed =
         context.input.hovered && !primary_down && !context.navigation_captured;
-    if (!measurement_.wants_preview_pick(context.scene, context.viewport,
-                                         context.input.pointer_position_pixels, preview_allowed)) {
+    if (!measurement_.wants_preview_pick(scene, viewport, context.input.pointer_position_pixels,
+                                         preview_allowed)) {
         if (!preview_allowed) {
             measurement_.clear_preview();
         }
         return {};
     }
 
-    measurement_.record_preview_pick(context.scene, context.viewport,
-                                     context.input.pointer_position_pixels);
+    measurement_.record_preview_pick(scene, viewport, context.input.pointer_position_pixels);
     Result<std::optional<PickHit>> preview =
-        context.viewport.pick(context.scene, context.camera, context.input.pointer_position_pixels);
+        viewport.pick(scene, context.camera, context.input.pointer_position_pixels);
     if (!preview) {
         return preview.error();
     }
@@ -184,7 +192,8 @@ Result<void> ToolCoordinator::update_measurement_preview(const ToolUpdateContext
         measurement_.clear_preview();
         return {};
     }
-    return measurement_.update_preview(context.scene, *preview.value());
+
+    return measurement_.update_preview(scene, *preview.value());
 }
 
 MeasurementTool& ToolCoordinator::measurement() noexcept

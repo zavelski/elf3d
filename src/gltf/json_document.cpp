@@ -392,7 +392,88 @@ void append_utf8(std::string& result, std::uint32_t point)
     return {};
 }
 
+[[nodiscard]] bool value_delimiter(char c) noexcept
+{
+    return c == ',' || c == ']' || c == '}' || whitespace(c);
+}
+
+void update_depth(char c, std::size_t& depth) noexcept
+{
+    if (c == '[' || c == '{')
+        ++depth;
+    else if (c == ']' || c == '}')
+        --depth;
+}
+
+// cgltf has already checked the container structure. Scan balanced values
+// iteratively, respecting quoted braces, escapes and the existing JSON grammar.
+[[nodiscard]] Result<std::string_view> source_value(std::string_view source, std::size_t& position)
+{
+    const auto begin = position;
+    std::size_t depth = 0;
+    while (position < source.size()) {
+        const char c = source[position];
+        if (c == '"') {
+            const auto end = string_end(source, position);
+            if (!end)
+                return end.error();
+            position = end.value();
+            continue;
+        }
+        if (depth == 0 && value_delimiter(c))
+            break;
+        update_depth(c, depth);
+        ++position;
+    }
+    if (depth != 0 || begin == position)
+        return invalid();
+    return source.substr(begin, position - begin);
+}
+
+[[nodiscard]] Result<std::optional<SourceItem>> source_item(std::string_view source,
+                                                            std::size_t& position, bool object)
+{
+    SourceItem item;
+    if (object) {
+        auto key = parse_key(source, position);
+        if (!key)
+            return key.error();
+        item.key = std::move(key).value();
+        skip_space(source, position);
+    }
+    const auto value = source_value(source, position);
+    if (!value)
+        return value.error();
+    item.value = value.value();
+    skip_space(source, position);
+    return std::optional<SourceItem>{std::move(item)};
+}
+
 } // namespace
+
+SourceCursor::SourceCursor(std::string_view source) noexcept : source_(source)
+{
+    skip_space(source_, position_);
+    if (position_ < source_.size())
+        object_ = source_[position_] == '{';
+}
+
+Result<std::optional<SourceItem>> SourceCursor::next()
+{
+    if (position_ >= source_.size())
+        return invalid();
+    const char token = source_[position_];
+    const char close = object_ ? '}' : ']';
+    if (token == close)
+        return std::optional<SourceItem>{};
+    if (token != ',' && token != (object_ ? '{' : '['))
+        return invalid();
+    ++position_;
+    skip_space(source_, position_);
+    if (position_ < source_.size() && source_[position_] == close)
+        return std::optional<SourceItem>{};
+    return source_item(source_, position_, object_);
+}
 
 Result<std::string> string_value(std::string_view token)
 {

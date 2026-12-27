@@ -175,7 +175,7 @@ struct DynamicAnchorContext {
            snapshot.has_value() && !nearly_equal(snapshot->yaw_radians, initial_yaw);
 }
 
-[[nodiscard]] int verify_eye_orbit(ViewportContext& context)
+[[nodiscard]] int verify_eye_drag(ViewportContext& context, elf3d::NavigationInput input)
 {
     if (!context.viewport->reset_view(context.scene, context.camera)) {
         return 867;
@@ -184,12 +184,12 @@ struct DynamicAnchorContext {
     state.picking_depths.assign(256U * 144U, 0.5F);
     state.picking_depths_read_count = 0;
     state.picking_pixel_read_count = 0;
-    elf3d::NavigationInput input;
     input.region_focused = true;
     input.pointer_hovered = true;
-    input.eye_orbit_modifier_down = true;
-    input.orbit_down = true;
     input.pointer_position_pixels = {16.0F, 16.0F};
+    if (!update_navigation(context, input))
+        return 868;
+    input.orbit_down = true;
     if (!update_navigation(context, input)) {
         return 868;
     }
@@ -222,6 +222,24 @@ struct DynamicAnchorContext {
         return 873;
     }
     return 0;
+}
+
+[[nodiscard]] int verify_eye_orbit(ViewportContext& context)
+{
+    std::array<elf3d::NavigationInput, 8> inputs{};
+    inputs[0].eye_orbit_modifier_down = true;
+    inputs[1].move_forward_down = true;
+    inputs[2].move_backward_down = true;
+    inputs[3].view_left_down = true;
+    inputs[4].view_right_down = true;
+    inputs[5].world_down_down = true;
+    inputs[6].world_up_down = true;
+    inputs[7].move_forward_down = inputs[7].move_backward_down = true;
+    for (const auto& input : inputs)
+        if (const int result = verify_eye_drag(context, input))
+            return result;
+    // A subsequent plain drag must pick its dynamic pivot again.
+    return verify_dynamic_anchor_navigation(context);
 }
 
 [[nodiscard]] int verify_disabled_focus_depth(ViewportContext& context)

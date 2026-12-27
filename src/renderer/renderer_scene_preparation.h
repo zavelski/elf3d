@@ -22,6 +22,7 @@ struct SceneResourcePreparation {
     std::size_t entity_index = 0;
     std::uint32_t primitive_index = 0;
     std::uint32_t texture_slot = 0;
+    bool realtime_variant = false;
     std::optional<Error> failure;
 };
 struct SceneResourceWork {

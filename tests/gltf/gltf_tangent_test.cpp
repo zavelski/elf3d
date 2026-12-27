@@ -288,6 +288,12 @@ void append_values(std::vector<std::byte>& output, std::initializer_list<float> 
                : 2;
 }
 
+[[nodiscard]] bool normal_slot_disabled(const elf3d::Document& document, elf3d::MaterialId id)
+{
+    const auto material = document.material(id);
+    return material && !material.value().description.normal_texture.is_valid();
+}
+
 [[nodiscard]] int test_missing_uv_fallback(const TemporaryDirectory& temporary)
 {
     constexpr std::string_view json = R"json({
@@ -305,13 +311,20 @@ void append_values(std::vector<std::byte>& output, std::initializer_list<float> 
     }
 
     const auto loaded = elf3d::load_document(path.string());
-    const auto primitive = loaded ? loaded.value().document.primitive_at(0U)
-                                  : elf3d::Result<elf3d::PrimitiveView>{elf3d::Error{
-                                        elf3d::ErrorCode::invalid_argument, "load failed"}};
-    return primitive && primitive.value().data.tangents.empty() &&
-                   has_fallback(loaded.value().report)
+    if (!loaded) {
+        return 2;
+    }
+    const auto primitive = loaded.value().document.primitive_at(0U);
+    if (!primitive || !primitive.value().data.tangents.empty() ||
+        primitive.value().data.normals.size() != 3U) {
+        return 3;
+    }
+    const auto& diagnostics = loaded.value().report.diagnostics;
+    return normal_slot_disabled(loaded.value().document, primitive.value().material) &&
+                   diagnostics.size() == 1U &&
+                   diagnostics.front().code == elf3d::ModelLoadDiagnosticCode::texture_fallback
                ? 0
-               : 2;
+               : 4;
 }
 
 [[nodiscard]] bool rejects_authored_tangent(const TemporaryDirectory& temporary, std::string json,
@@ -323,6 +336,105 @@ void append_values(std::vector<std::byte>& output, std::initializer_list<float> 
         return false;
     }
     return !elf3d::load_document(path.string());
+}
+
+constexpr std::string_view quantized_json = R"json({
+  "asset":{"version":"2.0"},
+  "extensionsUsed":["KHR_mesh_quantization"],
+  "extensionsRequired":["KHR_mesh_quantization"],
+  "buffers":[{"uri":"authored_tangent.bin","byteLength":132}],
+  "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36},
+                 {"buffer":0,"byteOffset":72,"byteLength":24},{"buffer":0,"byteOffset":96,"byteLength":24},
+                 {"buffer":0,"byteOffset":120,"byteLength":12}],
+  "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+               {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},
+               {"bufferView":2,"componentType":5126,"count":3,"type":"VEC2"},
+               {"bufferView":3,"componentType":5122,"normalized":true,"count":3,"type":"VEC4"},
+               {"bufferView":4,"componentType":5120,"normalized":true,"count":3,"type":"VEC4"}],
+  "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2,"TANGENT":3}},
+                           {"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2,"TANGENT":4}}]}],
+  "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}]
+})json";
+
+[[nodiscard]] std::vector<std::byte> quantized_geometry()
+{
+    auto geometry = textured_geometry();
+    constexpr std::array<std::int16_t, 12> shorts{32767, 0,      0,     -32767, 0, -32768,
+                                                  0,     -32768, 19660, 26214,  0, 32767};
+    for (const auto value : shorts) {
+        append_u16(geometry, std::bit_cast<std::uint16_t>(value));
+    }
+    constexpr std::array<std::int8_t, 12> bytes{127, 0, 0, -127, 0, -128, 0, -128, 76, 102, 0, 127};
+    for (const auto value : bytes) {
+        geometry.push_back(std::bit_cast<std::byte>(value));
+    }
+    return geometry;
+}
+
+[[nodiscard]] bool matches_quantized_tangents(const elf3d::PrimitiveDataView& data) noexcept
+{
+    const auto tangents = data.tangents;
+    return usable_tangents(data) && tangents.size() == 3 &&
+           tangents[0] == elf3d::Float4{1.0F, 0.0F, 0.0F, -1.0F} &&
+           tangents[1] == elf3d::Float4{0.0F, -1.0F, 0.0F, -1.0F} &&
+           std::abs(tangents[2].x - 0.6F) < 0.005F && std::abs(tangents[2].y - 0.8F) < 0.005F &&
+           tangents[2].w == 1.0F;
+}
+
+[[nodiscard]] int test_quantized_tangents(const TemporaryDirectory& temporary)
+{
+    const auto path = temporary.path() / "quantized.gltf";
+    if (!write_bytes(temporary.path() / "authored_tangent.bin", quantized_geometry()) ||
+        !write_text(path, quantized_json)) {
+        return 1;
+    }
+    const auto loaded = elf3d::load_document(path.string());
+    if (!loaded || has_fallback(loaded.value().report)) {
+        return 2;
+    }
+    for (std::size_t index = 0; index < 2; ++index) {
+        const auto primitive = loaded.value().document.primitive_at(index);
+        if (!primitive || !matches_quantized_tangents(primitive.value().data)) {
+            return 3;
+        }
+    }
+    return 0;
+}
+
+[[nodiscard]] int test_invalid_quantized_tangents(const TemporaryDirectory& temporary)
+{
+    auto geometry = quantized_geometry();
+    const auto used = quantized_json.find("\"extensionsUsed\"");
+    const auto required = quantized_json.find("\"extensionsRequired\"");
+    std::string optional{quantized_json};
+    optional.erase(required, optional.find("\"buffers\"") - required);
+    std::string missing_used{quantized_json};
+    missing_used.erase(used, required - used);
+    if (!rejects_authored_tangent(temporary, optional, geometry) ||
+        !rejects_authored_tangent(temporary, missing_used, geometry)) {
+        return 1;
+    }
+    geometry.back() = std::byte{0};
+    if (!rejects_authored_tangent(temporary, std::string{quantized_json}, geometry)) {
+        return 2;
+    }
+
+    // Keep W valid in each candidate encoding to isolate the component-type check.
+    std::string unnormalized{quantized_json};
+    unnormalized.replace(unnormalized.rfind("true"), 4U, "false");
+    constexpr std::array<std::size_t, 3> byte_w_offsets{123, 127, 131};
+    for (const auto offset : byte_w_offsets) {
+        geometry[offset] = std::byte{1};
+    }
+    if (!rejects_authored_tangent(temporary, unnormalized, geometry)) {
+        return 3;
+    }
+    std::string unsigned_byte{quantized_json};
+    unsigned_byte.replace(unsigned_byte.find("5120"), 4U, "5121");
+    for (const auto offset : byte_w_offsets) {
+        geometry[offset] = std::byte{255};
+    }
+    return rejects_authored_tangent(temporary, unsigned_byte, geometry) ? 0 : 4;
 }
 
 [[nodiscard]] bool discards_unusable_authored_tangent(const TemporaryDirectory& temporary)
@@ -405,10 +517,11 @@ int elf3d_gltf_tangent_test()
     if (!write_bytes(temporary.path() / "normal.png", std::as_bytes(std::span{asymmetric_png}))) {
         return 1;
     }
-    constexpr std::array<TangentTest, 7> tests{
+    constexpr std::array<TangentTest, 9> tests{
         {test_authored_tangent, test_missing_tangent_preservation, test_uv1_preservation,
          test_unsplit_mirrored_seam, test_missing_uv_fallback,
-         test_unusable_authored_tangent_preservation, test_invalid_authored_tangents}};
+         test_unusable_authored_tangent_preservation, test_invalid_authored_tangents,
+         test_quantized_tangents, test_invalid_quantized_tangents}};
     for (std::size_t index = 0; index < tests.size(); ++index) {
         if (const int result = tests[index](temporary); result != 0) {
             return 10 + static_cast<int>(index) * 10 + result;

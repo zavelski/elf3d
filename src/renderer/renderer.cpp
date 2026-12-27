@@ -69,12 +69,11 @@ Renderer::Renderer(ConstructionKey, Resources resources) noexcept
 
 Renderer::~Renderer() = default;
 
-Result<bool> Renderer::ensure_pipeline_resources(bool extended_materials)
+Result<bool> Renderer::ensure_pipeline_resources(ShaderPipelineKind kind)
 {
-    const auto kind = extended_materials ? ShaderPipelineKind::extended : ShaderPipelineKind::core;
     if (!pipelines_)
         pipelines_ = std::make_unique<PipelineResources>();
-    auto& selected = pipelines_->ready[static_cast<std::size_t>(kind)];
+    auto& selected = pipelines_->ready[pipeline_slot(kind)];
     if (selected)
         return false;
     if (pipelines_->needs_retirement()) {
@@ -101,7 +100,7 @@ Result<bool> Renderer::prepare_environment(const RenderRequest& request)
     if (request.options.shading_mode != RenderShadingMode::standard) {
         return false;
     }
-    return ensure_environment_resources();
+    return ensure_environment_resources(request.environment_preset);
 }
 
 Result<RenderStatistics> Renderer::render(const scene::Storage& scene_storage,
@@ -163,9 +162,14 @@ Result<RenderStatistics> Renderer::execute_render_pass(const scene::Storage& sce
                                                        const RenderExecutionContext& execution)
 {
     const double list_begin = device_->monotonic_time_milliseconds();
-    Result<RenderList> list_result =
-        build_render_list(scene_storage, request.camera, target.extent(),
-                          execution.visibility.front(), execution.clipping_filter.front());
+    Result<RenderList> list_result = build_render_list(
+        scene_storage, request.camera, target.extent(),
+        RenderListFilters{
+            std::span<const scene::VisibilityFilter, 1>{&execution.visibility.front(), 1},
+            std::span<const clipping::ClippingFilter, 1>{&execution.clipping_filter.front(), 1},
+            opaque_inspection(request.options.shading_mode),
+            request.options.shading_mode == RenderShadingMode::standard,
+            device_->depth_convention(), request.environment_lighting.lightmap_mode});
     if (!list_result) {
         return list_result.error();
     }
@@ -205,12 +209,12 @@ Result<RenderStatistics> Renderer::execute_render_pass(const scene::Storage& sce
     const double submission_end = device_->monotonic_time_milliseconds();
     pass.statistics.cpu_gl_submission_milliseconds = submission_end - submission_begin;
     pass.statistics.estimated_resident_transmission_bytes = target.transmission_scene_bytes();
+    pass.statistics.estimated_resident_ao_bytes = target.ambient_occlusion_bytes();
     pass.statistics.unique_gpu_textures = cache_->texture_count;
     pass.statistics.estimated_resident_geometry_bytes = cache_->resident_geometry_bytes;
     pass.statistics.estimated_resident_texture_bytes = cache_->resident_texture_bytes;
-    pass.statistics.estimated_resident_environment_bytes =
-        environment_ != nullptr ? environment_->resident_bytes : 0U;
-    pass.statistics.shader_switches = static_cast<std::uint64_t>(pass.statistics.draw_calls != 0);
+    pass.statistics.estimated_resident_environment_bytes = resident_environment_bytes();
+    pass.statistics.shader_switches += static_cast<std::uint64_t>(pass.statistics.draw_calls != 0);
     const graphics::GpuTimingSample main_timing =
         device_->delayed_gpu_timing(graphics::GpuTimingPass::main);
     pass.statistics.gpu_main_pass_milliseconds = main_timing.milliseconds;
@@ -236,26 +240,126 @@ Result<RenderStatistics> Renderer::execute_render_pass(const scene::Storage& sce
     RenderStatistics& statistics, std::span<graphics::Texture2D*, 1> snapshot_storage)
 {
     std::optional<std::size_t> copy_before;
-    const bool required =
-        std::any_of(descriptions.begin(), descriptions.end(),
-                    [](const auto& draw) { return draw.transmission_factor > 0 && !draw.unlit; });
-    if (required) {
+    const auto needs_blur = [](const auto& draw) {
+        return draw.transmission_factor > 0 && !draw.unlit && draw.roughness_factor > 0;
+    };
+    const auto first_rough = std::find_if(descriptions.begin(), descriptions.end(), needs_blur);
+    if (first_rough != descriptions.end()) {
         const auto snapshot = target.prepare_transmission_scene();
         if (!snapshot)
             return snapshot.error();
         snapshot_storage.front() = snapshot.value();
-        for (std::size_t i = 0; i < descriptions.size(); ++i) {
-            if (!descriptions[i].optical_queue)
-                continue;
-            if (!copy_before)
-                copy_before = i;
-            descriptions[i].transmission_scene = snapshot_storage;
-        }
+        copy_before = static_cast<std::size_t>(first_rough - descriptions.begin());
+        for (auto item = first_rough; item != descriptions.end(); ++item)
+            if (needs_blur(*item))
+                item->transmission_scene = snapshot_storage;
         statistics.transmission_scene_copies = 1;
         ++statistics.render_passes;
     }
-    statistics.estimated_resident_transmission_bytes = target.transmission_scene_bytes();
     return copy_before;
+}
+
+namespace {
+[[nodiscard]] ShaderPipelineKind occlusion_variant(ShaderPipelineKind kind) noexcept
+{
+    switch (kind) {
+    case ShaderPipelineKind::core:
+        return ShaderPipelineKind::core_ao;
+    case ShaderPipelineKind::extended:
+        return ShaderPipelineKind::extended_ao;
+    case ShaderPipelineKind::core_edges:
+        return ShaderPipelineKind::core_edges_ao;
+    default:
+        return ShaderPipelineKind::extended_edges_ao;
+    }
+}
+
+void configure_occlusion(const RenderRequest& request, graphics::IndexedBatch& batch)
+{
+    const auto& lighting = request.environment_lighting;
+    if (request.options.shading_mode != RenderShadingMode::standard ||
+        lighting.screen_space_ao_strength <= 0 ||
+        (lighting.intensity <= 0 && request.lighting.ambient_intensity <= 0))
+        return;
+    const auto first = batch.descriptions.begin();
+    const auto optical = std::find_if(first, batch.descriptions.end(),
+                                      [](const auto& draw) { return draw.optical_queue; });
+    if (std::none_of(first, optical,
+                     [](const auto& draw) { return !draw.unlit && !draw.lightmap_intensity; }))
+        return;
+    batch.occlusion_count = static_cast<std::size_t>(optical - first);
+    batch.occlusion_strength = lighting.screen_space_ao_strength;
+}
+
+bool prepare_hidden_edges(std::span<graphics::DrawIndexedDescription> descriptions)
+{
+    if (descriptions.empty())
+        return false;
+    const auto& description = descriptions.front();
+    const auto& wire = description.style.wireframe;
+    const bool enabled = description.shading_mode == RenderShadingMode::wireframe &&
+                         wire.show_hidden_edges && wire.hidden_opacity > 0 && wire.opacity > 0 &&
+                         wire.color.alpha > 0;
+    if (!enabled)
+        return false;
+    for (auto& draw : descriptions)
+        draw.hidden_edge_pass = true;
+    return true;
+}
+Result<void> submit_hidden_edges(graphics::Device& device, graphics::RenderTarget& target,
+                                 graphics::GraphicsPipeline& pipeline,
+                                 const graphics::IndexedBatch& batch, RenderStatistics& statistics)
+{
+    const auto hidden = device.draw_indexed_batch(target, pipeline, batch, nullptr);
+    if (!hidden)
+        return hidden.error();
+    statistics.draw_calls += batch.descriptions.size();
+    statistics.vertices *= 2;
+    statistics.indices *= 2;
+    statistics.triangles *= 2;
+    statistics.texture_bindings *= 2;
+    ++statistics.render_passes;
+    ++statistics.shader_switches;
+    return {};
+}
+} // namespace
+Result<void>
+Renderer::submit_surface_batches(graphics::RenderTarget& target, ShaderPipelineKind kind,
+                                 std::span<graphics::StaticMesh* const> meshes,
+                                 std::span<graphics::DrawIndexedDescription> descriptions,
+                                 RenderPass& pass)
+{
+    auto& statistics = pass.statistics;
+    // The observer storage remains alive through both synchronous submissions.
+    std::array<graphics::Texture2D*, 1> transmission_scene{};
+    const auto copy_before =
+        prepare_transmission_batch(target, descriptions, statistics, transmission_scene);
+    if (!copy_before)
+        return copy_before.error();
+    graphics::IndexedBatch batch{meshes, descriptions, copy_before.value()};
+    configure_occlusion(pass.request, batch);
+    const auto first_kind = batch.occlusion_count ? occlusion_variant(kind) : kind;
+    if (const auto ready = ensure_pipeline_resources(first_kind); !ready)
+        return ready.error();
+    auto& pipeline = *pipelines_->ready[pipeline_slot(first_kind)];
+    graphics::GraphicsPipeline* optical = nullptr;
+    if (batch.occlusion_count) {
+        statistics.render_passes += 2;
+        statistics.shader_switches += 1;
+        if (batch.occlusion_count < meshes.size()) {
+            if (const auto ready = ensure_pipeline_resources(kind); !ready)
+                return ready.error();
+            optical = pipelines_->ready[pipeline_slot(kind)].get();
+            ++statistics.shader_switches;
+            ++statistics.render_passes;
+        }
+    }
+    const auto visible = device_->draw_indexed_batch(target, pipeline, batch, optical);
+    if (!visible)
+        return visible.error();
+    if (!prepare_hidden_edges(descriptions))
+        return {};
+    return submit_hidden_edges(*device_, target, pipeline, {meshes, descriptions, {}}, statistics);
 }
 
 Result<void> Renderer::draw_render_items(const scene::Storage& scene,
@@ -277,9 +381,11 @@ Result<void> Renderer::draw_render_items(const scene::Storage& scene,
     std::vector<std::array<graphics::Texture2D*, graphics::material_texture_count>> texture_sets;
     std::array<graphics::TextureCube*, 2> environment_cubemaps{};
     std::array<graphics::Texture2D*, 1> environment_luts{};
-    if (environment_ != nullptr) {
-        environment_cubemaps = {environment_->diffuse.get(), environment_->specular.get()};
-        environment_luts = {environment_->brdf_lut.get()};
+    const auto& environment =
+        environments_[environment_slot(pass.request.environment_preset)].resources;
+    if (pass.request.options.shading_mode == RenderShadingMode::standard && environment) {
+        environment_cubemaps = {environment->diffuse.get(), environment->specular.get()};
+        environment_luts = {environment->brdf_lut.get()};
     }
 
     meshes.reserve(prepared.size());
@@ -304,18 +410,12 @@ Result<void> Renderer::draw_render_items(const scene::Storage& scene,
     }
     const bool extended_materials =
         std::any_of(descriptions.begin(), descriptions.end(), requires_extended_shader);
-    const auto pipeline = ensure_pipeline_resources(extended_materials);
-    if (!pipeline)
-        return pipeline.error();
-    // The observer array remains alive through the entire synchronous batch.
-    std::array<graphics::Texture2D*, 1> transmission_scene{};
-    const auto copy_before =
-        prepare_transmission_batch(target, descriptions, pass.statistics, transmission_scene);
-    if (!copy_before)
-        return copy_before.error();
-    auto& selected_pipeline = pipelines_->ready[extended_materials ? 1U : 0U];
-    return device_->draw_indexed_batch(target, *selected_pipeline, meshes, descriptions,
-                                       copy_before.value());
+    const bool diagnostic = pass.request.options.shading_mode >= RenderShadingMode::normals;
+    const bool selection_edges =
+        diagnostic && std::any_of(descriptions.begin(), descriptions.end(),
+                                  [](const auto& draw) { return draw.highlight_strength > 0; });
+    const auto kind = render_pipeline_kind(pass.request, extended_materials, selection_edges);
+    return submit_surface_batches(target, kind, meshes, descriptions, pass);
 }
 
 std::uint64_t
@@ -347,10 +447,6 @@ Result<void> Renderer::prepare_render_item(const scene::Storage& scene, const Re
     PreparedDraw& prepared_draw = prepared.back();
     prepared_draw.packet_index = packet_result.value();
     prepared_draw.material_identity = item.material_identity;
-    prepared_draw.texture_indices = packet.texture_indices;
-    prepared_draw.image_indices = packet.image_indices;
-    prepared_draw.document_images = packet.document_images;
-    prepared_draw.has_textures = packet.has_textures;
     const Result<void> textures =
         prepare_render_item_textures(scene, item, packet, pass, prepared_draw);
     if (!textures) {
@@ -359,8 +455,6 @@ Result<void> Renderer::prepare_render_item(const scene::Storage& scene, const Re
     for (const bool has_texture : prepared_draw.has_textures) {
         pass.statistics.texture_bindings += static_cast<std::uint64_t>(has_texture);
     }
-
-    configure_draw_description(packet, item, pass, prepared_draw);
 
     ++pass.statistics.draw_calls;
     const graphics::StaticMesh& gpu_mesh =
@@ -375,10 +469,14 @@ Result<void> Renderer::prepare_render_item_textures(const scene::Storage& scene,
                                                     const RenderItem& item, DrawPacket& packet,
                                                     RenderPass& pass, PreparedDraw& prepared)
 {
+    const auto& options = pass.request.options;
     const bool standard_lit =
-        !packet.material.unlit && pass.request.options.shading_mode == RenderShadingMode::standard;
-    if (standard_lit && !packet.lit_textures_prepared) {
-        const auto primitive = scene.runtime_primitive(item.entity, item.primitive_index);
+        !packet.material.unlit && options.shading_mode == RenderShadingMode::standard;
+    const bool inspection_normal = options.shading_mode == RenderShadingMode::textured &&
+                                   options.style.material.normal_mapping;
+    if ((standard_lit || inspection_normal) && !packet.lit_textures_prepared) {
+        const auto primitive =
+            scene.runtime_primitive(item.entity, item.primitive_index, item.lightmapped);
         if (!primitive)
             return primitive.error();
         const auto result = prepare_draw_textures(scene, primitive.value(), packet,
@@ -391,7 +489,8 @@ Result<void> Renderer::prepare_render_item_textures(const scene::Storage& scene,
     prepared.image_indices = packet.image_indices;
     prepared.document_images = packet.document_images;
     prepared.has_textures = packet.has_textures;
-    return {};
+    configure_draw_description(scene, packet, item, pass, prepared);
+    return bind_baked_pbr(scene, item, pass, prepared);
 }
 
 void configure_material_mappings(const MaterialDescription& material,
@@ -443,12 +542,19 @@ void configure_material_draw(const MaterialDescription& material, bool has_base_
 }
 
 namespace {
-void configure_highlight(const RenderRequest& request, const RenderItem& item,
-                         graphics::DrawIndexedDescription& draw)
+void configure_highlight(const scene::Storage& scene, const RenderRequest& request,
+                         const RenderItem& item, graphics::DrawIndexedDescription& draw)
 {
     if (request.options.highlight && request.options.highlight->entity == item.entity) {
         draw.highlight_color = request.options.highlight->color;
         draw.highlight_strength = std::clamp(request.options.highlight->strength, 0.0F, 1.0F);
+    }
+    if (request.options.entity_selection_highlight && !request.selected_entities.empty() &&
+        !request.selected_entities.front().isolated_roots.empty() &&
+        scene::entity_visible_in_filter(scene, request.selected_entities.front(), item.entity)) {
+        draw.highlight_color = request.options.entity_selection_highlight->color;
+        draw.highlight_strength =
+            std::clamp(request.options.entity_selection_highlight->strength, 0.0F, 1.0F);
     }
     if (!request.options.primitive_highlight || !item.document_primitive)
         return;
@@ -461,8 +567,9 @@ void configure_highlight(const RenderRequest& request, const RenderItem& item,
 }
 } // namespace
 
-void Renderer::configure_draw_description(const DrawPacket& packet, const RenderItem& item,
-                                          const RenderPass& pass, PreparedDraw& prepared) const
+void Renderer::configure_draw_description(const scene::Storage& scene, const DrawPacket& packet,
+                                          const RenderItem& item, const RenderPass& pass,
+                                          PreparedDraw& prepared) const
 {
     graphics::DrawIndexedDescription& draw = prepared.description;
     draw.model_matrix = item.model_matrix.elements;
@@ -470,7 +577,9 @@ void Renderer::configure_draw_description(const DrawPacket& packet, const Render
     draw.projection_matrix = pass.list.projection_matrix.elements;
     draw.normal_matrix = item.normal_matrix;
     draw.base_color = packet.material.base_color;
+    draw.texcoord_mask = packet.texcoord_mask;
     draw.camera_world_position = pass.list.camera_world_position;
+    draw.camera_near_plane = pass.list.camera_near_plane;
     draw.light_direction = pass.request.lighting.direction;
     draw.light_color = pass.request.lighting.color;
     draw.ambient_intensity = pass.request.lighting.ambient_intensity;
@@ -481,7 +590,10 @@ void Renderer::configure_draw_description(const DrawPacket& packet, const Render
                             draw);
     if (!item.transmission_active)
         draw.transmission_factor = 0;
-    configure_highlight(pass.request, item, draw);
+    configure_highlight(scene, pass.request, item, draw);
+    if (packet.lightmap_intensity)
+        configure_lightmap_draw(pass.request.environment_lighting, *packet.lightmap_intensity,
+                                draw);
     draw.alpha_mode = packet.material.alpha_mode;
     draw.alpha_cutoff = packet.material.alpha_cutoff;
     draw.unlit =
@@ -490,6 +602,7 @@ void Renderer::configure_draw_description(const DrawPacket& packet, const Render
         draw.alpha_mode == AlphaMode::blend || (!draw.unlit && item.transmission_active);
     draw.double_sided = packet.material.double_sided || !pass.request.backface_culling_enabled;
     draw.front_face_clockwise = item.orientation_reversed;
+    configure_inspection_draw(pass.request, item, packet.canonical_mesh_identity, draw);
     apply_clipping_description(pass.clipping_filter, draw);
 }
 
@@ -512,12 +625,13 @@ Result<std::size_t> Renderer::cached_draw_packet_index(const scene::Storage& sce
     CacheState::SceneEntry& scene_cache = cache_->scene(scene.id());
     const std::size_t entity_index = static_cast<std::size_t>(item.entity.debug_value());
     auto& entity_packets = scene_cache.draw_packets[entity_index];
-    const auto found = entity_packets.primitives.find(item.primitive_index);
+    const auto key = std::pair{item.primitive_index, item.lightmapped};
+    const auto found = entity_packets.primitives.find(key);
     if (found != entity_packets.primitives.end())
         return item.primitive_index;
 
     const Result<scene::RuntimePrimitiveView> primitive =
-        scene.runtime_primitive(item.entity, item.primitive_index);
+        scene.runtime_primitive(item.entity, item.primitive_index, item.lightmapped);
     if (!primitive) {
         return primitive.error();
     }
@@ -529,14 +643,22 @@ Result<std::size_t> Renderer::cached_draw_packet_index(const scene::Storage& sce
     DrawPacket packet;
     packet.mesh_index = mesh_index.value();
     packet.has_tangent_basis = primitive.value().has_tangent_basis();
+    packet.texcoord_mask = (primitive.value().has_texcoord(0) ? 1U : 0U) |
+                           (primitive.value().has_texcoord(1) ? 2U : 0U);
     packet.document_mesh = primitive.value().document_primitive.is_valid();
+    if (packet.document_mesh) {
+        const auto source = scene.document().primitive(primitive.value().document_primitive);
+        if (source)
+            packet.canonical_mesh_identity = source.value().mesh.debug_value();
+    }
     packet.material = runtime_material_description(primitive.value().material_view);
+    packet.lightmap_intensity = primitive.value().material_view.lightmap_intensity;
     const Result<void> textures = prepare_draw_textures(scene, primitive.value(), packet,
                                                         statistics.gpu_texture_uploads, false);
     if (!textures) {
         return textures.error();
     }
-    entity_packets.primitives.emplace(item.primitive_index, std::move(packet));
+    entity_packets.primitives.emplace(key, std::move(packet));
     ++statistics.draw_packet_rebuilds;
     return item.primitive_index;
 }
@@ -550,7 +672,8 @@ Renderer::DrawPacket& Renderer::mutable_draw_packet(const scene::Storage& scene,
         entry.draw_packets.find(static_cast<std::size_t>(item.entity.debug_value()));
     ELF3D_ASSERT(entity != entry.draw_packets.end());
     // packet_index was produced from the runtime uint32 primitive index.
-    const auto packet = entity->second.primitives.find(static_cast<std::uint32_t>(packet_index));
+    const auto packet = entity->second.primitives.find(
+        {static_cast<std::uint32_t>(packet_index), item.lightmapped});
     ELF3D_ASSERT(packet != entity->second.primitives.end());
     return packet->second;
 }
@@ -563,7 +686,8 @@ const Renderer::DrawPacket& Renderer::draw_packet(const scene::Storage& scene,
     const std::size_t entity_index = static_cast<std::size_t>(item.entity.debug_value());
     const auto entity = scene_cache.draw_packets.find(entity_index);
     ELF3D_ASSERT(entity != scene_cache.draw_packets.end());
-    const auto packet = entity->second.primitives.find(static_cast<std::uint32_t>(packet_index));
+    const auto packet = entity->second.primitives.find(
+        {static_cast<std::uint32_t>(packet_index), item.lightmapped});
     ELF3D_ASSERT(packet != entity->second.primitives.end());
     return packet->second;
 }
@@ -602,6 +726,8 @@ const graphics::Device& Renderer::device() const noexcept
                                            const scene::RuntimeMaterialView& material,
                                            bool standard_lit) noexcept
 {
+    if (material.lightmap_intensity)
+        return baked_texture_slot(index);
     if (index >= 5 && !standard_lit)
         return false;
     if ((index == 7 || index == 8) && material.transmission_factor <= 0)

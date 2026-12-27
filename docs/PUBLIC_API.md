@@ -70,6 +70,21 @@ all runtime material groups originating from the selected canonical instances.
 The application framework copies these color/strength settings when queuing a
 render. Hidden selected instances remain selected and do not draw or pick.
 
+`set_selected_entities` copies entity roots and validates the complete request
+before changing selection. Duplicate roots retain their first occurrence and the
+first retained root is primary. Empty input clears; entity and primitive selection
+are mutually exclusive. `selected_entity_count/at` read roots, while
+`SelectionSnapshot::entity_count/entity_revision` support retained-frame keys.
+`set_selected_entity` and picking continue to establish a single-root selection.
+Set `ViewportRenderOptions::entity_selection_highlight` to highlight the union of
+selected renderable subtrees, including runtime-only geometry. Membership is
+cached by hierarchy/selection revision; hidden geometry stays selected but is
+not rendered. An invalidated root clears the engine set during revalidation;
+application selection policy may explicitly rebuild the remaining valid roots.
+The framework copies highlight values at queue submission; the Viewport owns root
+storage throughout the frame. The existing explicit `highlight` still addresses
+only its named entity. No operation edits canonical Document data.
+
 `snapshot_document(DocumentView)` creates fresh owner-scoped IDs and independent
 tables, geometry and metadata, while sharing immutable decoded/encoded image
 bytes. It has the validation and synchronous borrowing contract of
@@ -77,6 +92,22 @@ bytes. It has the validation and synchronous borrowing contract of
 After snapshot completion either owner may be destroyed or transferred to a
 worker without retaining the other Document or its Scene. Mutating the same
 Document concurrently remains unsupported. No GPU cache sharing is implied.
+
+By default, imported PNG and JPEG images retain decoded RGBA8 pixels.
+An exclusive owner can call `Document::release_decoded_image_pixels()`, or
+`Scene::release_decoded_image_pixels()` on the context thread after graphics
+preparation. Finish active reads and writes first. Discard borrowed image spans
+before the call. Only immutable streams decoded by the importer qualify.
+The operation leaves content revision, IDs, metadata and logical
+`decoded_image_bytes` unchanged. Other snapshots may still retain the pixels.
+
+When `ImageView::deferred_opaque.has_value()` is true, `pixels` is empty,
+`source_bytes` holds the original PNG/JPEG and the flag records whether all
+decoded alpha values were 255. A false value still indicates deferred storage.
+Saving preserves these streams. Rendering reuses uploaded textures and decodes
+a missing variant into temporary upload storage. Cloning and snapshots preserve
+this representation. A replacement must supply normal decoded pixels and loses
+the original import proof, even if it supplies an encoded stream.
 
 `Document::replace_image(ImageId, ModelImageDescription)` validates and copies
 new payloads before committing to this owner. Existing snapshots retain the old
@@ -185,6 +216,13 @@ All graphical applications link `elf3d::app` and use `run_application()`.
 The framework owns the complete native lifecycle, including hidden utility
 applications. The Runtime SDK exposes no public Engine factory or native
 texture presentation interface.
+
+Set `ApplicationOptions::force_d24_depth_buffer` before calling
+`run_application()` to request the conventional D24 viewport depth buffer.
+The default selects a mode from driver capabilities. An environment value of
+`ELF3D_FORCE_D24=1` also forces D24. The running application's
+`GraphicsContextSnapshot::viewport_uses_reversed_z` reports the effective
+viewport mode. The snapshot's `depth_bits` describes the window framebuffer.
 
 `ApplicationUpdateContext::set_window_title()` copies a nonempty UTF-8 title
 without embedded NUL and applies it after the update succeeds. The input string
@@ -418,10 +456,43 @@ and commit run there. Progress with `total == 0` is indeterminate. Some codec an
 file commit calls are indivisible; source transfers and output staging are
 subdivided without a complete GLB buffer or a second populated Document.
 
+For bounded lookahead, `source.read_window(document, request, bytes)`
+returns a `ModelWriteInputBatch` with a byte count and optional continuation.
+A caller may fill a bounded queue from these continuations without waiting
+for a separate request for every metadata record or stream portion.
+`writer.provide_window(bytes)` consumes the frames and advances local writer
+work as needed. Its `restart` disposition means a repeated pass or other request
+transition invalidated the remaining prefetched frames: discard that queue and
+resume at the writer's current `input_request()`. Foreign sources/revisions and
+malformed frames are errors. The per-packet 2 MiB bound, no retained source-view
+contract and sequential `read`/`provide` API remain unchanged. Queue capacity,
+cancellation and the handoff protocol remain the application's responsibility.
+
 Image coherence checks finish the current pixel pass before restarting for PNG
 fallback. A mismatch inside a batched input packet therefore does not invalidate
 the packet's remaining frames. The new PNG contains the current pixels;
 unchanged images retain their original encoded streams.
+
+For an interactive export, check for `ModelWritePhase::json` before advancing
+the writer. At the start of that phase, call `writer.plan_replacements()`
+once on its owner. This optional call inspects the actual set of output files.
+For a new model it assigns free sibling names to occupied external resources.
+When saving an existing model it reuses a BIN or image only if its bytes
+match the staged output. If several files match, the writer prefers a
+generated name already referenced by the existing glTF. If no bytes match,
+it chooses a free name and updates the URI.
+The writer leaves previous resources in place because other models can refer
+to them. The returned list is empty for a new file and contains only the
+requested model path when that file already exists.
+The UTF-8 views are borrowed until the next writer mutation. Copy them before
+handing the list to another thread. Pause the writer for the user's decision.
+Advance normally to approve, or request cancellation to decline. The writer
+rechecks presence, size and last-write time before publishing the planned set.
+It also compares the bytes of reused resources again before commit.
+An inspection failure enters cleanup and is reported in the outcome.
+The checked example [`advance_create_only_export`](../examples/document_roundtrip.cpp)
+declines all replacements. The [writer operation tests](../tests/gltf/gltf_writer_operation_test.cpp)
+also show how to read the proposed paths and check the final outcome.
 
 Request cancellation with `advance({.cancel_requested = true})`. Before commit,
 staging is discarded. An entered commit completes or recovers synchronously;
@@ -442,8 +513,7 @@ if (!viewport_result) {
 }
 auto viewport = std::move(viewport_result).value();
 
-viewport->set_environment_lighting({2.0F, 0.0F});
-viewport->set_display_transform({0.0F, elf3d::ToneMappingMode::standard});
+// New viewports already use the default PBR lighting and Standard tone mapping.
 
 auto camera_result = scene->create_perspective_camera_entity({});
 if (!camera_result) {
@@ -457,6 +527,11 @@ if (!queued) {
     return queued.error();
 }
 ```
+
+The default PBR environment is Design Interior. Select
+`viewport->set_environment_preset(elf3d::EnvironmentPreset::studio)` for the
+Studio reference light. Environment intensity and rotation are viewport settings
+applied to the selected profile.
 
 The framework executes queued rendering after application UI participation,
 resolves the display image, and presents the final frame. Direct
@@ -472,13 +547,71 @@ Applications may select diagnostic `RenderShadingMode::unlit`, retain a rendered
 texture until `Scene::revision()` or `Viewport::render_revision()` changes,
 and keep the default standard PBR path unchanged.
 
-`EnvironmentLighting` controls the renderer-owned high-contrast studio fill and
-reflection intensity plus its world-Y rotation. `DisplayTransform` controls
-fixed exposure in EV and selects Standard, PBR Neutral, or the diagnostic
-no-tone-map path. The defaults are environment intensity `2`, rotation `0`,
-exposure `0 EV`, and Standard. Environment intensity is clamped to `[0, 8]`,
+`RenderShadingMode::solid` adds opaque geometry inspection. The value-based
+`RenderStyleOptions` selects surface color source, geometry normal presentation
+and light anchoring. Colors are linear and finite in `[0,1]`; invalid enum/color
+values are rejected transactionally by `Viewport::set_render_style`. Normal-space
+selection (`NormalSpace::world` / `view`) belongs to this copied style value.
+The Normals shading mode uses geometry normals and opaque surface coverage.
+The getter
+returns a copy. Identical values do not advance `render_revision`; queued
+`ViewportRenderOptions::style` is copied by the application framework. Explicit
+render options override the stored style for that request. These view-local
+values do not dirty the canonical Document. See `examples/multi_viewport.cpp`.
+
+`RenderShadingMode::textured` (2) uses `RenderStyleOptions::material` to toggle
+base textures, vertex colors and normal mapping under simple inspection lighting.
+It retains authored base-alpha modes; optical extensions remain exclusive to PBR.
+
+`BasicLighting` defaults to directional intensity `3.0` and legacy ambient
+`0.0`. `EnvironmentLighting` controls the selected environment's fill and
+reflection intensity (default `1.35`) and world-Y rotation (default `0`).
+`DisplayTransform` defaults to fixed exposure `0 EV` and Standard tone mapping
+with a smooth lift for deep shadows. PBR Neutral and the diagnostic no-tone-map
+path are also available. Environment intensity is clamped to `[0, 8]`,
 exposure to `[-8, 8]`, and invalid values are sanitized; each effective change
 advances `Viewport::render_revision()` without mutating Scene state.
+
+Set `EnvironmentLighting::screen_space_ao_strength` to control PBR contact
+shading per viewport. The default is `0.35F`. Finite values are clamped to
+`[0, 1]` and non-finite values restore the default. Zero skips both SSAO
+passes and the auxiliary surface outputs. A change requires a geometry render.
+
+```cpp
+auto lighting = viewport->environment_lighting();
+lighting.screen_space_ao_strength = 0.0F;
+viewport->set_environment_lighting(lighting);
+```
+
+`RenderStatistics::estimated_resident_ao_bytes` reports the allocated
+viewport-local textures. The first eligible render allocates them. Setting
+strength to zero reuses the ordinary rendering path and retains any existing
+allocation for later use. A size change or viewport destruction releases it.
+Rebuild native consumers with matching headers and libraries because the
+layouts of `EnvironmentLighting`, `RenderStatistics`, `SceneStatistics` and
+`SceneGraphicsPreparationStatus` have changed.
+
+### Baked lighting controls
+
+`SceneStatistics::lightmapped_primitives` counts runtime primitive instances
+with a usable material lightmap and matching UVs. In standard shading,
+`LightmapMode::automatic` selects `baked_pbr` on every such instance.
+Both modes combine baked diffuse light with material-aware reflections
+from the selected environment, emission and optical transmission.
+Other surfaces retain realtime PBR. SSAO applies only to realtime surfaces.
+`realtime` ignores lightmaps. `lightmap_only` shows the baked contribution
+on white.
+The per-viewport multiplier defaults to 1 and accepts [0, 4]. The relative
+exposure defaults to 0 and accepts [−16, +16] EV.
+
+With scene graphics preparation, a ready report can provide
+`suggested_lightmap_exposure_ev`. It estimates the absolute exposure for a
+bright diffuse white from nonzero linear map samples and the authored scale.
+A scene without measurable lightmaps yields an empty optional. The estimate
+is advisory. To keep baked and realtime exposure independent, call
+`apply_baked_exposure` in [multi_viewport.cpp](../examples/multi_viewport.cpp)
+after preparation and whenever the display exposure changes. These controls
+leave the Document and exported lightmap bindings unchanged.
 
 ## Frame Statistics and Image Readback
 
@@ -517,7 +650,7 @@ after queueing a render in `build_ui`.
 - `Scene`: hierarchy, transforms, cameras, model-backed loaded data,
   Scene-created convenience assets, visibility, bounds, surface-anchor
   creation/resolution, statistics, and retained-Document export.
-- `Viewport`: rendering, studio environment and display-transform
+- `Viewport`: rendering, environment selection and lighting, display-transform
   controls, navigation, picking, selection, visibility, explicit clipping,
   projection, resolved-anchor visibility, generic overlays, and statistics.
 - `Result<T>` and `Error`: expected operation results and error context.
@@ -526,6 +659,14 @@ An interaction region registered with `enabled = false` receives empty routed
 input. Finalization releases that region's focus and active capture with
 `focus_loss`, and requests against it are rejected. This lets a modal suspend
 viewport navigation without passing its mouse or keyboard gestures through.
+
+`Viewport::update_navigation()` accepts the six movement flags in
+`NavigationInput` whenever `region_focused` is true and navigation is enabled.
+Keyboard movement alone leaves the pointer free. Supply current key states
+and elapsed `frame_delta_seconds` each frame. Any movement flag held at orbit
+entry skips the focus-depth query. A movement flag set during an orbit also
+switches rotation to the camera position. As with `eye_orbit_modifier_down`,
+this rotation mode lasts until the orbit ends.
 
 Identical model/runtime POD vocabulary is declared once in
 `elf3d/model_types.h`. This includes `AlphaMode`, `PixelFormat`,
@@ -643,8 +784,23 @@ Its rotation source is application-owned, suitable for copying and adapting.
 [`external_model`](../examples/external_model) builds copied source independently
 with graphical products disabled. The operation uses existing Document mutation APIs.
 
+Node transforms use column-major `Double4x4` values and column vectors.
+`NodeView::local_matrix` and `Document::set_node_matrix` keep the original
+binary64 coefficients, including changes smaller than one binary32 step.
+Existing `Float4x4` inputs widen losslessly. Read an editable copy with
+`auto matrix = node.local_matrix`. Rebuild consumers of the static Model SDK
+and matching Engine together because the node view layout and setter changed.
+
+`Scene::precise_local_matrix`, `set_precise_local_matrix` and
+`precise_world_matrix` access the CPU transforms. The original `local_matrix`
+and `set_local_matrix` methods retain their float signatures. A display read
+can fail with `invalid_transform_matrix` when conversion would overflow or
+make a basis singular. Scene edits affect runtime state. Use the Document
+setter for persistent edits and saving.
+
 `ModelWriteOptions::numeric_policy` defaults to
-`ModelNumericWritePolicy::round_trip`, using shortest binary32 decimal tokens.
+`ModelNumericWritePolicy::round_trip`, using shortest round-trip binary64
+tokens for node matrices and binary32 for other generated float fields.
 `clean_rotation` additionally cleans near-integer orthonormal matrix-basis
 coefficients within `1e-7`, reports `matrix_rotation_cleaned`, and never changes
 the source Document. Translation, scaled/sheared bases, geometry, and opaque
@@ -659,6 +815,14 @@ same Scene. Both expose optional transmission, volume, and clearcoat description
 plus specular-strength and specular-color texture bindings and independent
 `TextureMapping` values. Absence of an optical description preserves ordinary PBR.
 
+`ModelMaterialDescription::lightmap` optionally holds a
+`ModelLightmapDescription`. Its texture must belong to the same Document.
+`texcoord_set` selects UV0 or UV1. Multiplying linear RGB by the finite,
+nonnegative `intensity` gives diffuse irradiance.
+See `material_lightmap` in
+[the round-trip example](../examples/document_roundtrip.cpp). Rebuild
+consumers with the matching headers and libraries after this layout change.
+
 Transmission/clearcoat default to zero; clearcoat normal scale defaults to one.
 The twelve slots follow `MaterialTextureSlot` order. All slots support UV0/UV1
 and transforms within the existing image-format policies. Strength uses alpha,
@@ -666,11 +830,11 @@ specular color uses sRGB RGB, transmission/clearcoat use linear red, and thickne
 clearcoat roughness use linear green. Extension slots use ordinary texture bindings.
 IOR defaults to 1.5; zero is the defined infinite-IOR compatibility case.
 
-`RenderStatistics::transmission_scene_copies` counts scene-color copies in the
-current geometry render. `estimated_resident_transmission_bytes` reports the
-current viewport's allocated RGBA16F mip chain, including when a later ordinary
-scene reuses that viewport. Public structure layouts changed; rebuild consumers.
-Existing fields and their neutral aggregate-initialization order are retained.
+`RenderStatistics::transmission_scene_copies` counts the scene-color copy for
+rough transmission in the current geometry render. Smooth transmission blends
+directly over the composed HDR frame. `estimated_resident_transmission_bytes`
+reports the viewport's allocated RGBA16F mip chain, including when a later scene
+reuses that viewport.
 
 ## Optical materials and required-extension retention
 
@@ -847,24 +1011,22 @@ returning the failure. Accepted global resources remain cached independently of
 model retirement.
 
 
-Explicit preparation of a nonempty Scene now includes both core and extended PBR
-programs before the Scene reports ready. `pipelines_ready` describes this Engine
+Explicit preparation of a nonempty Scene includes core and extended PBR
+programs, their opaque SSAO variants, and inspection and edge programs.
+The auxiliary shader set includes the SSAO estimate and composite program.
+`pipelines_ready` describes this Engine
 cache independently of `environment_ready`; an empty Scene need not warm either.
 Shader activity identifies `ShaderPipelineKind` and separates vertex compilation,
 fragment compilation, linking and binding work. Driver compilation/linking calls
 are indivisible; the budget is checked between these named units. A failed
 incomplete program joins shared retirement and deletes at most one native object
 per unit. Existing synchronous rendering drives the same preparation mechanism.
-Picking, overlay and display-resolve shader warmup are separate remaining work;
-this status does not yet promise that every first-use graphics path is prepared.
-
-
-Explicit nonempty Scene preparation also warms picking, overlay and display
-resolve programs before readiness. `auxiliary_graphics_ready` describes this
+Explicit nonempty Scene preparation also warms picking, overlay, SSAO and
+display resolve programs before readiness. `auxiliary_graphics_ready` describes this
 context-wide cache separately from the main PBR programs. `ShaderPreparationPhase`
 identifies the native work unit, including source submission, compile status,
 link status, each binding and vertex object setup; activity carries both kind
-and step. The earlier main-only warmup limitation is superseded by this path.
+and step.
 Display resolve shares its fixed program/vertex array within the owning context;
 each render target keeps independent HDR/display textures, extent, exposure,
 tone mapping and retained-frame state. A target never keeps an asynchronous
@@ -910,3 +1072,9 @@ process's `std::chrono::steady_clock` epoch captured after presentation returns.
 It allows application operation timestamps in the same clock domain to end at
 the completed frame instead of the next update callback. It is monotonic timing,
 not a calendar timestamp. Failed and exit-only frames do not publish statistics.
+
+The optional edge style owns linear color, target-pixel width and opacity.
+Viewport style setters reject nonfinite/out-of-range edge values without
+changing the previous style/revision; queued rendering owns a copy. Existing
+preparation enum values remain stable; geometry compilation and the inspection
+edge family append new diagnostic values.

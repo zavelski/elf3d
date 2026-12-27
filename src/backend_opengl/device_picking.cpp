@@ -45,7 +45,8 @@ void main()
 {
     vec4 world_position = u_model * vec4(a_position, 1.0);
     v_world_position = world_position.xyz;
-    gl_Position = u_projection * u_view * world_position;
+    precise vec4 eye_position = u_view * world_position;
+    gl_Position = u_projection * eye_position;
 }
 )glsl";
 
@@ -151,7 +152,7 @@ void configure_picking_pass_state(const PickingTargetView& target, GLuint progra
     glDisable(GL_RASTERIZER_DISCARD);
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
-    glDepthFunc(GL_LESS);
+    glDepthFunc(target.depth.reversed() ? GL_GREATER : GL_LESS);
     glDepthRange(0.0, 1.0);
     glCullFace(GL_BACK);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
@@ -334,6 +335,7 @@ Result<void> draw_picking_indexed(PickingResources& resources, graphics::Picking
         return Error{ErrorCode::shader_linking_failed, "Picking resources have not been prepared"};
 
     RenderStateGuard state_guard;
+    state_guard.configure_clip_space(views.target.depth);
     configure_picking_pass_state(views.target, resources.program);
     upload_picking_frame_uniforms(resources, description);
     PickingBatchStateCache cache;
@@ -366,6 +368,7 @@ draw_picking_batch(PickingResources& resources, graphics::PickingTarget& target,
         return Error{ErrorCode::shader_linking_failed, "Picking resources have not been prepared"};
 
     RenderStateGuard state_guard;
+    state_guard.configure_clip_space(target_result.value().depth);
     configure_picking_pass_state(target_result.value(), resources.program);
     upload_picking_frame_uniforms(resources, descriptions.front());
     PickingBatchStateCache cache;
@@ -402,14 +405,14 @@ Result<std::optional<PickingReadback>> read_picking_pixel(graphics::PickingTarge
         static_cast<GLint>(static_cast<std::int64_t>(view.extent.height) - 1 -
                            static_cast<std::int64_t>(std::floor(position_pixels.y)));
     std::array<GLuint, 4> ids{};
-    GLfloat depth = 1.0F;
+    GLfloat depth = view.depth.clear_value();
     glReadPixels(read_x, read_y, 1, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, ids.data());
     glReadPixels(read_x, read_y, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth);
     if (glGetError() != GL_NO_ERROR) {
         return Error{ErrorCode::texture_unavailable,
                      "OpenGL reported an error while reading the picking pixel"};
     }
-    if (ids[0] == 0U || ids[3] == 0U || depth >= 1.0F) {
+    if (ids[0] == 0U || ids[3] == 0U || depth == view.depth.clear_value()) {
         return std::optional<PickingReadback>{};
     }
     return std::optional<PickingReadback>{PickingReadback{ids[0], ids[1], ids[2], depth}};

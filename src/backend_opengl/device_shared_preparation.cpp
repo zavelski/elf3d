@@ -37,6 +37,8 @@ class VertexBinding final {
         return overlay_program_sources();
     case ShaderPipelineKind::display_resolve:
         return display_program_sources();
+    case ShaderPipelineKind::ambient_occlusion:
+        return occlusion_program_sources();
     default:
         return {};
     }
@@ -44,7 +46,8 @@ class VertexBinding final {
 [[nodiscard]] bool auxiliary_kind(ShaderPipelineKind kind) noexcept
 {
     return kind == ShaderPipelineKind::picking || kind == ShaderPipelineKind::overlay ||
-           kind == ShaderPipelineKind::display_resolve;
+           kind == ShaderPipelineKind::display_resolve ||
+           kind == ShaderPipelineKind::ambient_occlusion;
 }
 [[nodiscard]] Result<void> finish_retirement(SharedGraphicsPreparation& preparation) noexcept
 {
@@ -87,8 +90,7 @@ Result<graphics::PipelinePreparationRequest> SharedGraphicsPreparation::request(
     if (const auto valid = state_->validate_thread(); !valid)
         return valid.error();
     if (!auxiliary_kind(kind_))
-        return Error{ErrorCode::invalid_argument,
-                     "Expected a picking, overlay or display resolve shader"};
+        return Error{ErrorCode::invalid_argument, "Expected an auxiliary shader"};
     if (failed_ || retired())
         return Error{ErrorCode::invalid_argument,
                      "Auxiliary shader preparation has failed or was retired"};
@@ -139,6 +141,8 @@ Result<graphics::PipelinePreparationStep> SharedGraphicsPreparation::advance_pro
             candidate_.picking.program = name;
         else if (kind_ == ShaderPipelineKind::overlay)
             candidate_.overlay.program = name;
+        else if (kind_ == ShaderPipelineKind::ambient_occlusion)
+            candidate_.ambient_occlusion.program = name;
         else
             candidate_.display_resolve.program = name;
         phase_ = Phase::uniforms;
@@ -161,8 +165,10 @@ void SharedGraphicsPreparation::advance_uniform_bindings() noexcept
 }
 Result<void> SharedGraphicsPreparation::allocate_vertex_array() noexcept
 {
-    auto& object = kind_ == ShaderPipelineKind::overlay ? candidate_.overlay.vertex_array
-                                                        : candidate_.display_resolve.vertex_array;
+    auto& object = kind_ == ShaderPipelineKind::ambient_occlusion
+                       ? candidate_.ambient_occlusion.vertex_array
+                   : kind_ == ShaderPipelineKind::overlay ? candidate_.overlay.vertex_array
+                                                          : candidate_.display_resolve.vertex_array;
     glGenVertexArrays(1, &object);
     if (object == 0)
         return Error{ErrorCode::gpu_buffer_creation_failed,
@@ -220,6 +226,8 @@ Result<void> SharedGraphicsPreparation::commit() noexcept
         destination.picking = candidate_.picking;
     else if (kind_ == ShaderPipelineKind::overlay)
         destination.overlay = candidate_.overlay;
+    else if (kind_ == ShaderPipelineKind::ambient_occlusion)
+        destination.ambient_occlusion = candidate_.ambient_occlusion;
     else
         destination.display_resolve = candidate_.display_resolve;
     linked_.reset(); // program ownership has moved to the context's scalar cache.
@@ -259,10 +267,16 @@ Result<graphics::PipelinePreparationStep> SharedGraphicsPreparation::advance() n
 bool SharedGraphicsPreparation::candidate_objects() const noexcept
 {
     return candidate_.overlay.vertex_buffer != 0 || candidate_.overlay.vertex_array != 0 ||
-           candidate_.display_resolve.vertex_array != 0;
+           candidate_.display_resolve.vertex_array != 0 ||
+           candidate_.ambient_occlusion.vertex_array != 0;
 }
 void SharedGraphicsPreparation::delete_candidate_object() noexcept
 {
+    if (candidate_.ambient_occlusion.vertex_array != 0) {
+        glDeleteVertexArrays(1, &candidate_.ambient_occlusion.vertex_array);
+        candidate_.ambient_occlusion.vertex_array = 0;
+        return;
+    }
     if (candidate_.overlay.vertex_buffer != 0)
         glDeleteBuffers(1, &candidate_.overlay.vertex_buffer);
     else if (candidate_.overlay.vertex_array != 0)

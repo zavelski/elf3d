@@ -50,6 +50,8 @@
     <ClCompile Include="..\..\tools\render-benchmark\service_fixture.cpp"><ObjectFileName>$(IntDir)tools_render_benchmark_service_fixture.obj</ObjectFileName></ClCompile>
     <ClInclude Include="..\..\tools\render-benchmark\service_benchmark.h" />
     <ClInclude Include="..\..\tools\render-benchmark\service_fixture.h" />
+    <ClCompile Include="..\..\tools\render-benchmark\visualization_benchmark.cpp"><ObjectFileName>$(IntDir)tools_render_benchmark_visualization.obj</ObjectFileName></ClCompile>
+    <ClInclude Include="..\..\tools\render-benchmark\visualization_benchmark.h" />
     <ClCompile Include="..\..\tools\render-benchmark\render_benchmark.cpp">
       <ObjectFileName>$(IntDir)tools_render_benchmark_render_benchmark.obj</ObjectFileName>
     </ClCompile>

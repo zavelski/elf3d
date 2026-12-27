@@ -11,6 +11,7 @@
 #include <memory>
 #include <navigation/navigation.h>
 #include <optional>
+#include <renderer/renderer.h>
 #include <selection/selection.h>
 #include <span>
 #include <utility>
@@ -282,7 +283,7 @@ Result<std::optional<PickHit>> OffscreenViewport::pick(renderer::Renderer& rende
 
     PickOptions options = request.options;
     options.respect_material_sidedness =
-        options.respect_material_sidedness && backface_culling_enabled_;
+        options.respect_material_sidedness && effective_backface_culling(shading_mode_);
     const PickOperation operation{request.camera, request.position_pixels, options,
                                   clipping_filter.value()};
     return pick_gpu_first(renderer, picking, scene, visibility.value(), operation);
@@ -304,6 +305,23 @@ Result<std::optional<PickHit>> OffscreenViewport::select_at(renderer::Renderer& 
 Result<void> OffscreenViewport::set_selected_entity(const scene::Storage& scene, EntityId entity)
 {
     return state_->selection->controller.set_selected_entity(scene, entity);
+}
+
+Result<void> OffscreenViewport::set_selected_entities(const scene::Storage& scene,
+                                                      std::span<const EntityId> roots)
+{
+    return state_->selection->controller.set_selected_entities(scene, roots);
+}
+std::size_t OffscreenViewport::selected_entity_count() const noexcept
+{
+    return state_->selection->controller.selected_entities().size();
+}
+Result<EntityId> OffscreenViewport::selected_entity_at(std::size_t index) const noexcept
+{
+    const auto roots = state_->selection->controller.selected_entities();
+    if (index >= roots.size())
+        return Error{ErrorCode::invalid_argument, "Entity selection index is out of range"};
+    return roots[index];
 }
 
 void OffscreenViewport::clear_selection() noexcept
@@ -528,6 +546,7 @@ Result<void> OffscreenViewport::render(renderer::Renderer& renderer, const scene
 {
     ViewportRenderOptions options;
     options.shading_mode = shading_mode_;
+    options.style = render_style_;
     return render(renderer, scene, camera, options);
 }
 
@@ -536,6 +555,8 @@ Result<void> OffscreenViewport::render(renderer::Renderer& renderer, const scene
                                        const ViewportRenderOptions& requested_options)
 {
     statistics_ = {};
+    if (!renderer::valid_render_options(requested_options))
+        return Error{ErrorCode::invalid_argument, "Invalid viewport render style or mode"};
     if (render_target_ == nullptr) {
         return Error{ErrorCode::graphics_shutdown, "Viewport graphics resources are unavailable"};
     }
@@ -554,13 +575,16 @@ Result<void> OffscreenViewport::render(renderer::Renderer& renderer, const scene
         return clipping_filter.error();
     }
     render_target_->set_display_transform(display_transform_);
-    const renderer::RenderRequest request{camera,
-                                          clear_color_,
-                                          lighting_,
-                                          environment_lighting_,
-                                          requested_options,
-                                          state_->selection->controller.selected_primitives(),
-                                          backface_culling_enabled_};
+    const renderer::RenderRequest request{
+        camera,
+        clear_color_,
+        lighting_,
+        environment_lighting_,
+        requested_options,
+        state_->selection->controller.selected_primitives(),
+        effective_backface_culling(requested_options.shading_mode),
+        {&state_->selection->controller.selected_entity_filter(), 1},
+        environment_preset_};
     Result<RenderStatistics> render_result = renderer.render(
         scene, *render_target_, request, visibility.value(), clipping_filter.value());
     if (!render_result) {

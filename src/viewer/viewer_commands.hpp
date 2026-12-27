@@ -2,6 +2,7 @@
 #define ELF3D_VIEWER_COMMANDS_HPP
 
 #include "viewer_tools.hpp"
+#include "viewer_visualization.hpp"
 
 #include <elf3d/elf3d.h>
 
@@ -17,14 +18,15 @@ namespace elf3d::viewer {
 struct ExitViewerCommand {};
 struct ShowOpenDialogCommand {};
 struct ShowSaveDialogCommand {};
-struct SaveModelCommand {};
 struct ResetViewerLayoutCommand {};
+struct SaveViewerSettingsCommand {};
+struct ResetViewerSettingsCommand {};
 struct ReloadSceneCommand {};
 struct CloseSceneCommand {};
 struct FitViewCommand {};
 struct FrameSelectionCommand {};
-struct SetShadingModeCommand {
-    RenderShadingMode mode = RenderShadingMode::standard;
+struct SetVisualizationPresetCommand {
+    VisualizationPreset preset = VisualizationPreset::pbr;
 };
 struct SetBackfaceCullingCommand {
     bool enabled = true;
@@ -65,26 +67,26 @@ struct IsolateEntityCommand {
 struct ExitIsolationCommand {};
 
 using ViewerCommand =
-    std::variant<ExitViewerCommand, ShowOpenDialogCommand, ShowSaveDialogCommand, SaveModelCommand,
-                 ResetViewerLayoutCommand, ReloadSceneCommand, CloseSceneCommand, FitViewCommand,
-                 FrameSelectionCommand, ResetViewCommand, SetShadingModeCommand,
-                 SetBackfaceCullingCommand, ActivateViewerToolCommand, ClearSelectionCommand,
-                 CancelMeasurementCommand, ClearMeasurementCommand, SelectEntityCommand,
-                 SetEntityVisibilityCommand, ShowAllEntitiesCommand, IsolateEntityCommand,
-                 ExitIsolationCommand, SelectAllEntitiesCommand, SetSelectionVisibilityCommand,
-                 IsolateSelectionCommand, ResourceActionCommand>;
+    std::variant<ExitViewerCommand, ShowOpenDialogCommand, ShowSaveDialogCommand,
+                 ResetViewerLayoutCommand, SaveViewerSettingsCommand, ResetViewerSettingsCommand,
+                 ReloadSceneCommand, CloseSceneCommand, FitViewCommand, FrameSelectionCommand,
+                 ResetViewCommand, SetVisualizationPresetCommand, SetBackfaceCullingCommand,
+                 ActivateViewerToolCommand, ClearSelectionCommand, CancelMeasurementCommand,
+                 ClearMeasurementCommand, SelectEntityCommand, SetEntityVisibilityCommand,
+                 ShowAllEntitiesCommand, IsolateEntityCommand, ExitIsolationCommand,
+                 SelectAllEntitiesCommand, SetSelectionVisibilityCommand, IsolateSelectionCommand,
+                 ResourceActionCommand>;
 
 enum class ViewerCommandKind : std::uint8_t {
     exit_viewer,
     show_open_dialog,
     show_save_dialog,
-    save_model,
     reset_layout,
     reload_scene,
     close_scene,
     fit_view,
     frame_selection,
-    set_shading_mode,
+    set_visualization_preset,
     set_backface_culling,
     reset_view,
     activate_tool,
@@ -100,6 +102,8 @@ enum class ViewerCommandKind : std::uint8_t {
     set_selection_visibility,
     isolate_selection,
     resource_action,
+    save_settings,
+    reset_settings,
 };
 
 struct ViewerCapabilitySnapshot {
@@ -114,6 +118,7 @@ struct ViewerCapabilitySnapshot {
     bool measurement_incomplete = false;
     bool has_measurement = false;
     bool model_busy = false;
+    bool file_dialog_active = false;
     bool spatial_available = true;
 
     bool operator==(const ViewerCapabilitySnapshot&) const = default;

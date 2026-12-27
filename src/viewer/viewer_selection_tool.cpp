@@ -1,3 +1,4 @@
+#include "viewer_selection_visibility.h"
 #include "viewer_tools.hpp"
 
 #include <algorithm>
@@ -19,6 +20,15 @@ selected_resource_instances(const Viewport& viewport)
         result.push_back(key.value());
     }
     return result;
+}
+Result<void> isolate_resource_selection(Scene& scene, Viewport& viewport)
+{
+    const auto instances = selected_resource_instances(viewport);
+    if (!instances)
+        return instances.error();
+    if (const auto valid = validate_primitive_isolation(scene, viewport, instances.value()); !valid)
+        return valid.error();
+    return viewport.isolate_primitives(scene, instances.value());
 }
 [[nodiscard]] Result<void>
 change_object_visibility(Scene& scene, std::span<const SelectionTool::Entry> entries, bool visible)
@@ -127,6 +137,8 @@ Result<void> SelectionTool::apply_pick(Scene& scene, Viewport& viewport,
 }
 void SelectionTool::clear(Viewport& viewport) noexcept
 {
+    if (!browser_selection_.empty() || browser_primary_)
+        advance_browser_revision();
     for (Entry& entry : entries_) {
         entry.selected = false;
     }
@@ -139,6 +151,7 @@ void SelectionTool::clear(Viewport& viewport) noexcept
 void SelectionTool::clear_scene(SceneId scene) noexcept
 {
     if (scene_ == scene) {
+        advance_browser_revision();
         entries_.clear();
         browser_selection_.clear();
         browser_primary_.reset();
@@ -197,15 +210,10 @@ Result<void> SelectionTool::frame_selected(Scene& scene, Viewport& viewport,
 Result<void> SelectionTool::isolate_selected(Scene& scene, Viewport& viewport) noexcept
 {
     try {
-        if (const auto shown = set_selected_visibility(scene, viewport, true); !shown) {
-            return shown.error();
-        }
-        if (browser_domain_ == BrowserSelectionDomain::resources) {
-            const auto instances = selected_resource_instances(viewport);
-            if (!instances)
-                return instances.error();
-            return viewport.isolate_primitives(scene, instances.value());
-        }
+        if (const auto synced = synchronize(scene); !synced)
+            return synced.error();
+        if (browser_domain_ == BrowserSelectionDomain::resources)
+            return isolate_resource_selection(scene, viewport);
         std::vector<EntityId> roots;
         for (const Entry& entry : entries_) {
             if (entry.selected) {
@@ -215,6 +223,8 @@ Result<void> SelectionTool::isolate_selected(Scene& scene, Viewport& viewport) n
         if (roots.empty()) {
             return Error{ErrorCode::invalid_argument, "Select objects before isolating"};
         }
+        if (const auto valid = validate_object_isolation(scene, viewport, roots); !valid)
+            return valid.error();
         return viewport.isolate_entities(scene, roots);
     } catch (const std::bad_alloc&) {
         fatal_error("Selection isolation allocation failed");

@@ -113,6 +113,7 @@ class OpenGLGraphicsPipeline final : public graphics::GraphicsPipeline {
     return locations.environment_intensity >= 0 && locations.environment_rotation >= 0 &&
            locations.metallic_factor >= 0 && locations.roughness_factor >= 0 &&
            locations.emissive_factor >= 0 && locations.occlusion_strength >= 0 &&
+           locations.lightmap_mode >= 0 && locations.lightmap_intensity >= 0 &&
            locations.normal_scale >= 0;
 }
 
@@ -122,9 +123,19 @@ class OpenGLGraphicsPipeline final : public graphics::GraphicsPipeline {
            indirect_lighting_locations_valid(locations);
 }
 
+[[nodiscard]] bool opaque_extension_locations_valid(const UniformLocations& value) noexcept
+{
+    return value.clearcoat_factor >= 0 && value.clearcoat_roughness_factor >= 0 &&
+           value.clearcoat_normal_scale >= 0 && value.clearcoat_uses_tangent_basis >= 0 &&
+           value.has_extension_textures >= 0 && value.specular_texture >= 0 &&
+           value.specular_color_texture >= 0 && value.clearcoat_texture >= 0 &&
+           value.clearcoat_roughness_texture >= 0 && value.clearcoat_normal_texture >= 0;
+}
+
 [[nodiscard]] bool optical_locations_valid(const UniformLocations& value) noexcept
 {
-    const std::array<GLint, 18> locations{value.transmission_factor,
+    const std::array<GLint, 19> locations{value.transmission_factor,
+                                          value.camera_near_plane,
                                           value.thickness_factor,
                                           value.attenuation_distance,
                                           value.attenuation_color,
@@ -190,12 +201,43 @@ class OpenGLGraphicsPipeline final : public graphics::GraphicsPipeline {
 
 } // namespace
 
-bool UniformLocations::valid() const noexcept
+bool UniformLocations::valid(bool opaque_extensions) const noexcept
 {
     return transform_locations_valid(*this) && lighting_locations_valid(*this) &&
            surface_locations_valid(*this) && texture_unit_locations_valid(*this) &&
            texture_parameter_locations_valid(*this) && clipping_locations_valid(*this) &&
-           optical_locations_valid(*this);
+           (opaque_extensions ? opaque_extension_locations_valid(*this)
+                              : optical_locations_valid(*this));
+}
+
+bool inspection_uniforms_valid(const UniformLocations& locations) noexcept
+{
+    // Inspection lighting uses the CPU-prepared light direction.
+    const std::array required{locations.model,
+                              locations.view,
+                              locations.projection,
+                              locations.normal,
+                              locations.vertex_layout,
+                              locations.light_direction,
+                              locations.light_color,
+                              locations.ambient_intensity,
+                              locations.diffuse_intensity,
+                              locations.inspection_color,
+                              locations.face_normals,
+                              locations.inspection_mode,
+                              locations.normal_view_space,
+                              locations.front_face_color,
+                              locations.back_face_color,
+                              locations.checker_options,
+                              locations.checker_light,
+                              locations.checker_dark,
+                              locations.checker_missing,
+                              locations.texcoord_mask,
+                              locations.inspection_material,
+                              locations.highlight_color,
+                              locations.highlight_strength};
+    return clipping_locations_valid(locations) &&
+           std::all_of(required.begin(), required.end(), [](GLint value) { return value >= 0; });
 }
 
 Result<std::unique_ptr<graphics::GraphicsPipeline>>

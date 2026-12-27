@@ -10,11 +10,7 @@ namespace elf3d::gltf::exporter_detail {
 
 Result<FormattedJson> format_json(std::string_view source, ModelNumericWritePolicy numeric_policy)
 {
-    // A complete glTF includes all geometry/accessor records, independently of
-    // retained metadata. Keep metadata callers on their original parser budget.
-    constexpr std::size_t file_multiplier = sizeof(void*) == 8 ? 4 : 1;
-    auto parsed = json::parse(source, {json::maximum_json_bytes * file_multiplier,
-                                       json::maximum_json_values * file_multiplier});
+    auto parsed = json::parse(source, json::file_limits);
     if (!parsed) {
         return Error{parsed.error().code(),
                      "Full glTF JSON (" + std::to_string(source.size()) +

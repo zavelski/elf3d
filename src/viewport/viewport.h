@@ -93,12 +93,17 @@ class OffscreenViewport final {
 
     void set_environment_lighting(const EnvironmentLighting& lighting) noexcept;
     [[nodiscard]] EnvironmentLighting environment_lighting() const noexcept;
+    void set_environment_preset(EnvironmentPreset preset) noexcept;
+    [[nodiscard]] EnvironmentPreset environment_preset() const noexcept;
 
     void set_display_transform(const DisplayTransform& transform) noexcept;
     [[nodiscard]] DisplayTransform display_transform() const noexcept;
 
     void set_render_shading_mode(RenderShadingMode mode) noexcept;
     [[nodiscard]] RenderShadingMode render_shading_mode() const noexcept;
+    [[nodiscard]] Result<void> set_render_style(const RenderStyleOptions& style) noexcept;
+    [[nodiscard]] RenderStyleOptions render_style() const noexcept;
+    [[nodiscard]] bool effective_backface_culling(RenderShadingMode mode) const noexcept;
     void set_backface_culling_enabled(bool enabled) noexcept;
     [[nodiscard]] bool backface_culling_enabled() const noexcept;
     [[nodiscard]] std::uint64_t render_revision() const noexcept;
@@ -135,6 +140,10 @@ class OffscreenViewport final {
                                                            const scene::Storage& scene,
                                                            EntityId camera, Float2 position_pixels);
     [[nodiscard]] Result<void> set_selected_entity(const scene::Storage& scene, EntityId entity);
+    [[nodiscard]] Result<void> set_selected_entities(const scene::Storage& scene,
+                                                     std::span<const EntityId> roots);
+    [[nodiscard]] std::size_t selected_entity_count() const noexcept;
+    [[nodiscard]] Result<EntityId> selected_entity_at(std::size_t index) const noexcept;
     void clear_selection() noexcept;
     void clear_scene_selection(SceneId scene) noexcept;
     [[nodiscard]] bool has_selection() const noexcept;
@@ -232,8 +241,10 @@ class OffscreenViewport final {
     Color4 clear_color_{0.08F, 0.16F, 0.28F, 1.0F};
     BasicLighting lighting_;
     EnvironmentLighting environment_lighting_;
+    EnvironmentPreset environment_preset_ = default_environment_preset;
     DisplayTransform display_transform_;
     RenderShadingMode shading_mode_ = RenderShadingMode::standard;
+    RenderStyleOptions render_style_;
     bool backface_culling_enabled_ = true;
     std::uint64_t render_revision_ = 1;
     bool has_rendered_image_ = false;

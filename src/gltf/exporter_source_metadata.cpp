@@ -161,6 +161,6 @@ Result<std::unique_ptr<ExportSourceMetadata>> ExportSourceMetadata::capture(Docu
         if (!accepted)
             return accepted.error();
     }
-    return std::move(result);
+    return result;
 }
 } // namespace elf3d::gltf::exporter_detail

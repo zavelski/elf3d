@@ -178,6 +178,9 @@
     <ClCompile Include="..\..\src\gltf\importer_document.cpp">
       <ObjectFileName>$(IntDir)src_gltf_importer_document.obj</ObjectFileName>
     </ClCompile>
+    <ClCompile Include="..\..\src\gltf\importer_node_transform.cpp">
+      <ObjectFileName>$(IntDir)src_gltf_importer_node_transform.obj</ObjectFileName>
+    </ClCompile>
     <ClCompile Include="..\..\src\gltf\importer_geometry.cpp">
       <ObjectFileName>$(IntDir)src_gltf_importer_geometry.obj</ObjectFileName>
     </ClCompile>

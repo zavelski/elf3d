@@ -2,15 +2,64 @@
 #include "renderer_detail.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <cstring>
+#include <graphics/texture_preparation.h>
+#include <image/image.h>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
 namespace elf3d::renderer {
 namespace {
+
+// A bounded sample of the decoded, linear map. Meter once per uploaded variant,
+// before the temporary RGB16 source is released. Ignore empty black texels.
+template <typename Channel>
+[[nodiscard]] float sample_luminance(const graphics::Texture2DDescription& image,
+                                     std::size_t index) noexcept
+{
+    std::array<Channel, 4> color{};
+    std::memcpy(color.data(), image.pixels.subspan(index * sizeof(color), sizeof(color)).data(),
+                sizeof(color));
+    return (0.2126F * color[0] + 0.7152F * color[1] + 0.0722F * color[2]) /
+           std::numeric_limits<Channel>::max();
+}
+
+[[nodiscard]] float lightmap_percentile(const graphics::Texture2DDescription& image)
+{
+    constexpr std::size_t grid = 64;
+    const auto width = image.extent.width;
+    const auto height = image.extent.height;
+    const auto columns = std::min<std::size_t>(width, grid);
+    const auto rows = std::min<std::size_t>(height, grid);
+    const auto read = image.format == graphics::TextureFormat::rgba16_unorm
+                          ? sample_luminance<std::uint16_t>
+                          : sample_luminance<std::uint8_t>;
+    std::array<float, grid * grid> samples{};
+    std::size_t count = 0;
+    for (std::size_t row = 0; row < rows; ++row) {
+        const auto y = (2 * row + 1) * height / (2 * rows);
+        for (std::size_t column = 0; column < columns; ++column) {
+            const auto x = (2 * column + 1) * width / (2 * columns);
+            const float luminance = read(image, y * width + x);
+            if (luminance > 0)
+                samples[count++] = luminance;
+        }
+    }
+    if (count == 0)
+        return 0;
+    const auto rank = count - 1 - count / 20;
+    auto values = std::span{samples}.first(count);
+    const auto position = std::next(values.begin(), static_cast<std::ptrdiff_t>(rank));
+    std::nth_element(values.begin(), position, values.end());
+    return samples[rank];
+}
 
 [[nodiscard]] bool has_zero_component(Extent2D extent) noexcept
 {
@@ -24,7 +73,8 @@ namespace {
 }
 
 [[nodiscard]] Result<std::uint64_t>
-estimated_texture_resident_bytes(Extent2D extent, graphics::TextureFilterMode min_filter)
+estimated_texture_resident_bytes(Extent2D extent, graphics::TextureFilterMode min_filter,
+                                 std::uint64_t pixel_bytes)
 {
     if (has_zero_component(extent)) {
         return std::uint64_t{0};
@@ -36,12 +86,12 @@ estimated_texture_resident_bytes(Extent2D extent, graphics::TextureFilterMode mi
     while (true) {
         const std::uint64_t pixels =
             static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height);
-        if (pixels > std::numeric_limits<std::uint64_t>::max() / 4U) {
+        if (pixels > std::numeric_limits<std::uint64_t>::max() / pixel_bytes) {
             return Error{ErrorCode::size_overflow,
                          "Texture mip residency exceeds the statistics range"};
         }
 
-        const std::uint64_t level_bytes = pixels * 4U;
+        const std::uint64_t level_bytes = pixels * pixel_bytes;
         if (bytes > std::numeric_limits<std::uint64_t>::max() - level_bytes) {
             return Error{ErrorCode::size_overflow,
                          "Texture mip residency exceeds the statistics range"};
@@ -62,12 +112,43 @@ texture_description(const scene::RuntimeTextureView& texture, bool srgb)
     description.extent = Extent2D{texture.width, texture.height};
     description.format =
         srgb ? graphics::TextureFormat::rgba8_srgb : graphics::TextureFormat::rgba8_unorm;
+    if (texture.lightmap && image::is_rgb16_png(texture.deferred_source))
+        description.format = graphics::TextureFormat::rgba16_unorm;
     description.pixels = texture.pixels;
     description.wrap_u = runtime_address_mode(texture.sampler.wrap_u);
     description.wrap_v = runtime_address_mode(texture.sampler.wrap_v);
     description.min_filter = runtime_filter_mode(texture.sampler.min_filter);
     description.mag_filter = runtime_filter_mode(texture.sampler.mag_filter);
+    if (texture.lightmap && uses_mipmaps(description.min_filter)) {
+        // Ordinary mipmaps average unrelated lightmap islands.
+        description.min_filter = graphics::TextureFilterMode::linear;
+    }
     return description;
+}
+
+[[nodiscard]] Result<void> restore_texture_pixels(graphics::Texture2DDescription& description,
+                                                  std::span<const std::byte> source,
+                                                  TextureImagePreparation& preparation)
+{
+    if (source.empty())
+        return {};
+    const bool linear16 = description.format == graphics::TextureFormat::rgba16_unorm;
+    if (!linear16 && !description.pixels.empty())
+        return {};
+
+    auto& pixels = preparation.restored_pixels;
+    if (pixels.empty()) {
+        const auto format =
+            linear16 ? image::DecodeFormat::linear_rgba16 : image::DecodeFormat::rgba8;
+        auto decoded = image::decode_image(source, format);
+        if (!decoded)
+            return decoded.error();
+        if (Extent2D{decoded.value().width, decoded.value().height} != description.extent)
+            return Error{ErrorCode::gpu_texture_upload_failed, "Restored texture extent changed"};
+        pixels = std::move(decoded.value().pixels);
+    }
+    description.pixels = pixels;
+    return {};
 }
 
 } // namespace
@@ -78,8 +159,8 @@ Renderer::TextureColorSpace Renderer::texture_color_space(std::size_t slot) noex
                                                : TextureColorSpace::linear;
 }
 Result<TextureWorkStep> Renderer::CacheState::TextureVariant::prepare_step(
-    graphics::Device& device, const graphics::TextureStorageDescription& storage,
-    std::span<const std::byte> pixels, const TextureWorkBudget& budget)
+    graphics::Device& device, graphics::Texture2DDescription description,
+    std::span<const std::byte> deferred_source, const TextureWorkBudget& budget)
 {
     TextureWorkStep ready;
     ready.ready = static_cast<bool>(texture);
@@ -87,12 +168,21 @@ Result<TextureWorkStep> Renderer::CacheState::TextureVariant::prepare_step(
         return ready;
     if (!preparation)
         preparation = std::make_unique<TextureImagePreparation>();
-    auto step = advance_texture_image(device, storage, pixels, *preparation, budget);
+    if (const auto restored = restore_texture_pixels(description, deferred_source, *preparation);
+        !restored)
+        return restored.error();
+    const auto storage = graphics::describe_texture_storage(description);
+    if (!storage)
+        return storage.error();
+    auto step =
+        advance_texture_image(device, storage.value(), description.pixels, *preparation, budget);
     if (!step)
         return step.error();
     accounted_bytes += step.value().allocated_bytes;
     if (!step.value().ready)
         return step;
+    if (lightmap)
+        lightmap_reference = lightmap_percentile(description);
     texture = std::move(preparation->texture);
     preparation.reset();
     accounted_bytes = resident_bytes;
@@ -119,11 +209,9 @@ Result<TextureWorkStep> Renderer::prepare_texture_step(SceneId scene_id,
                          return variant.matches(color_space, texture);
                      });
     const auto description = texture_description(texture, color_space == TextureColorSpace::srgb);
-    const auto storage = graphics::describe_texture_storage(description);
-    if (!storage)
-        return storage.error();
     const Result<std::uint64_t> resident_bytes =
-        estimated_texture_resident_bytes(description.extent, description.min_filter);
+        estimated_texture_resident_bytes(description.extent, description.min_filter,
+                                         graphics::texture_pixel_bytes(description.format).value());
     if (!resident_bytes) {
         return resident_bytes.error();
     }
@@ -134,6 +222,7 @@ Result<TextureWorkStep> Renderer::prepare_texture_step(SceneId scene_id,
         variant.sampler = texture.sampler;
         variant.resident_bytes = resident_bytes.value();
         variant.extent = description.extent;
+        variant.lightmap = texture.lightmap;
         image.variants.push_back(std::move(variant));
         ++scene_cache.texture_entries;
     }
@@ -141,7 +230,7 @@ Result<TextureWorkStep> Renderer::prepare_texture_step(SceneId scene_id,
     if (!variant.texture && !retirement_status().empty())
         return TextureWorkStep{};
     const auto accounted_before = variant.accounted_bytes;
-    auto step = variant.prepare_step(*device_, storage.value(), texture.pixels, budget);
+    auto step = variant.prepare_step(*device_, description, texture.deferred_source, budget);
     if (!step) {
         ELF3D_ASSERT(variant.preparation);
         cache_->preparation_attempt = variant.preparation->attempt;
@@ -149,6 +238,7 @@ Result<TextureWorkStep> Renderer::prepare_texture_step(SceneId scene_id,
     }
     scene_cache.estimated_texture_bytes += variant.accounted_bytes - accounted_before;
     step.value().texture_index = index;
+    step.value().lightmap_reference = variant.lightmap_reference;
     if (step.value().completed_textures == 0)
         return step;
     scene_cache.resident_texture_bytes += variant.resident_bytes;

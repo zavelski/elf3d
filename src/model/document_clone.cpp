@@ -72,6 +72,8 @@ void remap_material(ModelMaterialDescription& material, DocumentOwnerToken owner
     material.normal_texture = remap(material.normal_texture, owner);
     material.occlusion_texture = remap(material.occlusion_texture, owner);
     material.emissive_texture = remap(material.emissive_texture, owner);
+    if (material.lightmap)
+        material.lightmap->texture = remap(material.lightmap->texture, owner);
     material.specular_texture = remap(material.specular_texture, owner);
     material.specular_color_texture = remap(material.specular_color_texture, owner);
     if (material.transmission) {
@@ -108,7 +110,8 @@ void Document::Storage::clone_contents_from(const Storage& source,
     images = source.images;
     if (image_policy == model::detail::ImageCopyPolicy::independent) {
         for (auto& image : images) {
-            image.payload = image.payload.independent_copy();
+            image.pixels = model::detail::ImagePayload::copy(image.pixels.bytes());
+            image.source = model::detail::ImagePayload::copy(image.source.bytes());
         }
     }
     textures = source.textures;

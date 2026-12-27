@@ -1,6 +1,7 @@
 #include "viewer_document_browser.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <utility>
 
 namespace elf3d::viewer {
@@ -17,7 +18,9 @@ namespace {
 }
 [[nodiscard]] bool filtered(const BrowserProjection& projection) noexcept
 {
-    return projection.search.front() != '\0' || projection.filter != BrowserFilter::all;
+    return projection.search.front() != '\0' || projection.filter != BrowserFilter::all ||
+           projection.visibility_filter != BrowserVisibilityFilter::all ||
+           projection.material_filter.has_value();
 }
 
 [[nodiscard]] bool mesh_filter(DocumentHierarchyMesh mesh, BrowserFilter filter)
@@ -30,6 +33,8 @@ namespace {
 [[nodiscard]] bool node_filter(DocumentHierarchyNode node, const DocumentBrowserState& state,
                                BrowserFilter filter)
 {
+    if (filter == BrowserFilter::mesh_bearing)
+        return node.mesh.has_value();
     if (filter == BrowserFilter::cameras) {
         return node.has_camera;
     }
@@ -58,7 +63,38 @@ namespace {
         return mesh_filter(state.index.mesh(source.mesh).value(), filter);
     }
     const auto info = scene.entity_info(browser_row_id<EntityId>(row));
+    if (info && filter == BrowserFilter::mesh_bearing)
+        return info.value().has_model;
     return info && filter == BrowserFilter::cameras && info.value().has_camera;
+}
+
+bool matches_visibility(const BrowserProjection& projection, const DocumentBrowserState& state,
+                        std::size_t ordinal)
+{
+    if (projection.visibility_filter == BrowserVisibilityFilter::all)
+        return true;
+    BrowserVisibility visibility = BrowserVisibility::unavailable;
+    if (&projection == &state.meshes || projection.primitive_list) {
+        const auto source = projection.rows[ordinal].resource_row.value_or(ordinal);
+        if (source < state.resource_visibility.values.size())
+            visibility = state.resource_visibility.values[source].effective;
+    } else if (ordinal < state.visibility.values.size()) {
+        visibility = state.visibility.values[ordinal];
+    }
+    const auto expected = projection.visibility_filter == BrowserVisibilityFilter::visible
+                              ? BrowserVisibility::visible
+                              : BrowserVisibility::hidden;
+    return visibility == expected || visibility == BrowserVisibility::mixed;
+}
+bool visibility_ready(const BrowserProjection& projection, const DocumentBrowserState& state)
+{
+    if (projection.visibility_filter == BrowserVisibilityFilter::all)
+        return true;
+    if (&projection == &state.meshes || projection.primitive_list)
+        return state.resource_visibility.started &&
+               state.resource_visibility.phase == BrowserVisibilityCache::Phase::complete;
+    return state.visibility.started &&
+           state.visibility.phase == BrowserVisibilityCache::Phase::complete;
 }
 
 [[nodiscard]] bool node_query(const DocumentBrowserState& state, NodeId id, std::string_view query)
@@ -76,6 +112,16 @@ namespace {
     }
     return false;
 }
+bool primitive_query(const BrowserRow& row, const DocumentBrowserState& state,
+                     std::string_view query)
+{
+    const auto primitive = state.index.primitive(browser_row_id<PrimitiveId>(row)).value();
+    if (contains(state.index.mesh(primitive.mesh).value().name, query))
+        return true;
+    std::array<char, 64> label{};
+    std::snprintf(label.data(), label.size(), "Primitive %zu", row.source_index + 1);
+    return contains(label.data(), query);
+}
 [[nodiscard]] bool row_query(const BrowserRow& row, const DocumentBrowserState& state,
                              const Scene& scene, std::string_view query)
 {
@@ -86,6 +132,8 @@ namespace {
     if (!row.key) {
         return false;
     }
+    if (row.kind == BrowserRowKind::primitive)
+        return primitive_query(row, state, query);
     if (const auto* node = std::get_if<NodeId>(&*row.key)) {
         return node_query(state, *node, query);
     }
@@ -96,6 +144,16 @@ namespace {
     return false;
 }
 
+[[nodiscard]] bool material_matches(const BrowserRow& row, const DocumentBrowserState& state,
+                                    std::optional<MaterialId> material)
+{
+    if (!material)
+        return true;
+    if (row.kind != BrowserRowKind::primitive)
+        return false;
+    return state.material_bindings.contains({*material, browser_row_id<PrimitiveId>(row)});
+}
+
 void match_step(BrowserProjection& projection, const DocumentBrowserState& state,
                 const Scene& scene)
 {
@@ -103,9 +161,12 @@ void match_step(BrowserProjection& projection, const DocumentBrowserState& state
         projection.phase = BrowserProjection::Phase::ancestors;
         return;
     }
-    auto& row = projection.rows[projection.cursor++];
+    const auto position = projection.cursor++;
+    auto& row = projection.rows[position];
     row.included = type_filter(row, state, scene, projection.filter) &&
-                   row_query(row, state, scene, projection.search.data());
+                   row_query(row, state, scene, projection.search.data()) &&
+                   matches_visibility(projection, state, position) &&
+                   material_matches(row, state, projection.material_filter);
 }
 
 void ancestor_step(BrowserProjection& projection)
@@ -120,13 +181,28 @@ void ancestor_step(BrowserProjection& projection)
     }
 }
 
+void finish_projection(BrowserProjection& projection)
+{
+    projection.visible.swap(projection.pending_visible);
+    projection.pending_visible.clear();
+    projection.visible_ordinals.swap(projection.pending_ordinals);
+    projection.pending_ordinals.clear();
+    projection.ready = true;
+    projection.phase = BrowserProjection::Phase::complete;
+}
+
 void visible_step(BrowserProjection& projection)
 {
     if (projection.cursor == projection.rows.size()) {
-        projection.visible.swap(projection.pending_visible);
-        projection.pending_visible.clear();
-        projection.ready = true;
-        projection.phase = BrowserProjection::Phase::complete;
+        if (projection.sort == BrowserSort::source) {
+            finish_projection(projection);
+        } else {
+            projection.phase = BrowserProjection::Phase::sort;
+            projection.sort_width = 1;
+            projection.sort_begin = projection.sort_left = projection.sort_right = 0;
+            projection.sort_middle = projection.sort_end = 0;
+            projection.sort_output.clear();
+        }
         return;
     }
     auto& row = projection.rows[projection.cursor];
@@ -136,9 +212,23 @@ void visible_step(BrowserProjection& projection)
         row.shown = row.shown && parent.shown && (parent.expanded || filtered(projection));
     }
     if (row.shown) {
+        projection.pending_ordinals.push_back(projection.pending_visible.size());
         projection.pending_visible.push_back(projection.cursor);
+    } else {
+        projection.pending_ordinals.push_back(std::nullopt);
     }
     ++projection.cursor;
+}
+
+void fill_sorted_ordinals(BrowserProjection& projection)
+{
+    if (projection.cursor < projection.pending_visible.size()) {
+        projection.pending_ordinals[projection.pending_visible[projection.cursor]] =
+            projection.cursor;
+        ++projection.cursor;
+    } else {
+        finish_projection(projection);
+    }
 }
 
 void projection_step(BrowserProjection& projection, const DocumentBrowserState& state,
@@ -154,11 +244,55 @@ void projection_step(BrowserProjection& projection, const DocumentBrowserState& 
     case BrowserProjection::Phase::visible:
         visible_step(projection);
         break;
+    case BrowserProjection::Phase::sort:
+        if (advance_browser_sort(projection, state, scene)) {
+            projection.pending_ordinals.clear();
+            projection.cursor = 0;
+            projection.phase = BrowserProjection::Phase::clear_ordinals;
+        }
+        break;
+    case BrowserProjection::Phase::clear_ordinals:
+        if (projection.cursor++ < projection.rows.size()) {
+            projection.pending_ordinals.push_back(std::nullopt);
+        } else {
+            projection.cursor = 0;
+            projection.phase = BrowserProjection::Phase::fill_ordinals;
+        }
+        break;
+    case BrowserProjection::Phase::fill_ordinals:
+        fill_sorted_ordinals(projection);
+        break;
     case BrowserProjection::Phase::complete:
         break;
     }
 }
 } // namespace
+
+bool clear_obstructing_browser_filters(BrowserProjection& projection,
+                                       const DocumentBrowserState& state, const Scene& scene,
+                                       std::size_t index)
+{
+    const auto& row = projection.rows[index];
+    bool changed = false;
+    if (!type_filter(row, state, scene, projection.filter)) {
+        projection.filter = BrowserFilter::all;
+        changed = true;
+    }
+    if (!row_query(row, state, scene, projection.search.data())) {
+        projection.search.fill('\0');
+        changed = true;
+    }
+    if (!matches_visibility(projection, state, index)) {
+        projection.visibility_filter = BrowserVisibilityFilter::all;
+        changed = true;
+    }
+    if (!material_matches(row, state, projection.material_filter)) {
+        projection.material_filter.reset();
+        changed = true;
+    }
+    projection.dirty = true;
+    return changed;
+}
 
 std::string_view browser_row_name(const DocumentBrowserState& state, const BrowserRow& row,
                                   const Scene& scene)
@@ -208,6 +342,8 @@ const char* browser_row_type(const BrowserRow& row) noexcept
 void advance_browser_projection(BrowserProjection& projection, const DocumentBrowserState& state,
                                 const Scene& scene, std::size_t units)
 {
+    if (!visibility_ready(projection, state))
+        return;
     if (projection.bulk_expansion) {
         for (std::size_t unit = 0; unit < units && projection.bulk_cursor < projection.rows.size();
              ++unit) {
@@ -223,6 +359,8 @@ void advance_browser_projection(BrowserProjection& projection, const DocumentBro
         projection.cursor = 0;
         projection.phase = BrowserProjection::Phase::match;
         projection.pending_visible.clear();
+        projection.pending_ordinals.clear();
+        projection.sort_output.clear();
         projection.dirty = false;
     }
     for (std::size_t unit = 0;
@@ -231,10 +369,17 @@ void advance_browser_projection(BrowserProjection& projection, const DocumentBro
     }
 }
 
-void request_browser_reveal(DocumentBrowserState& state, BrowserSelectionKey key, SceneId source)
+void request_browser_reveal(DocumentBrowserState& state, BrowserSelectionKey key, SceneId source,
+                            bool preserve_selection)
 {
+    if (std::holds_alternative<PrimitiveId>(key))
+        state.primitive_list_selected = true;
+    else if (std::holds_alternative<MeshId>(key))
+        state.primitive_list_selected = false;
     state.reveal = std::move(key);
     state.reveal_scene = source;
+    state.reveal_preserves_selection = preserve_selection;
+    state.reveal_notice.clear();
     state.reveal_cursor = 0;
     state.reveal_row.reset();
     state.reveal_parent.reset();

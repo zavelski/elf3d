@@ -56,6 +56,9 @@
       <ObjectFileName>$(IntDir)src_viewer_viewer_measurement_tool.obj</ObjectFileName>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\src\viewer\viewer_selection_visibility.cpp"><ObjectFileName>$(IntDir)src_viewer_selection_visibility.obj</ObjectFileName></ClCompile>
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ItemGroup>
     <Elf3DPrerequisite Include="$(Elf3DProductRoot)elf3d$(Elf3DSuffix).lib">

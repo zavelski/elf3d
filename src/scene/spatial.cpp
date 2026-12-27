@@ -59,7 +59,32 @@ std::uint64_t Storage::model_spatial_revision() const noexcept
     return model_spatial_revision_;
 }
 
+Result<Float4x4> Storage::local_matrix(EntityId entity_id) const noexcept
+{
+    const auto local = precise_local_matrix(entity_id);
+    if (!local)
+        return local.error();
+    return math::render_matrix(local.value());
+}
+
+Result<Double4x4> Storage::precise_local_matrix(EntityId entity_id) const noexcept
+{
+    const Result<const EntityRecord*> record = entity(entity_id);
+    if (!record) {
+        return record.error();
+    }
+    return record.value()->local_matrix;
+}
+
 Result<Float4x4> Storage::world_matrix(EntityId entity_id) const
+{
+    const auto world = precise_world_matrix(entity_id);
+    if (!world)
+        return world.error();
+    return math::render_matrix(world.value());
+}
+
+Result<Double4x4> Storage::precise_world_matrix(EntityId entity_id) const
 {
     const Result<const EntityRecord*> target_result = entity(entity_id);
     if (!target_result) {
@@ -86,11 +111,13 @@ Result<Float4x4> Storage::world_matrix(EntityId entity_id) const
         current = parent.value();
     }
 
-    Float4x4 world = current != nullptr ? current->cached_world_matrix : Float4x4{};
+    Double4x4 world = current != nullptr ? current->cached_world_matrix : Double4x4{};
 
     for (auto iterator = dirty_path.rbegin(); iterator != dirty_path.rend(); ++iterator) {
         const EntityRecord* record = *iterator;
         world = math::compose_world(world, record->local_matrix);
+        if (!math::is_valid_affine_matrix(world))
+            return Error{ErrorCode::invalid_transform_matrix, "Invalid composed world transform"};
         record->cached_world_matrix = world;
         record->cached_render_transform_valid = false;
         record->world_matrix_dirty = false;
@@ -147,7 +174,10 @@ void Storage::update_entity_world_bounds(const EntityRecord& record) const
     }
 
     const Result<Float4x4> world = world_matrix(record.id);
-    ELF3D_ASSERT(world.has_value());
+    if (!world) {
+        record.world_bounds_dirty = false;
+        return;
+    }
     record.cached_primitive_world_bounds.reserve(record.model->primitives.size());
 
     for (std::uint32_t index = 0; index < record.model->primitives.size(); ++index) {
@@ -178,6 +208,9 @@ Result<Bounds3> Storage::primitive_world_bounds(EntityId entity_id, std::uint32_
         update_entity_world_bounds(*record.value());
     }
     if (primitive >= record.value()->cached_primitive_world_bounds.size()) {
+        const auto world = world_matrix(entity_id);
+        if (!world)
+            return world.error();
         return Error{ErrorCode::invalid_argument, "World bounds require a valid model primitive"};
     }
     return record.value()->cached_primitive_world_bounds[primitive];

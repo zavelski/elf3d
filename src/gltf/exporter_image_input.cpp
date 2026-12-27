@@ -43,7 +43,11 @@ namespace {
     const auto expected = expected_image_bytes(source.width, source.height, source.format);
     if (!expected)
         return expected.error();
-    if (expected.value() != source.elements[0])
+    if (source.deferred_pixels) {
+        if (source.elements[0] != 0 ||
+            (source.mime != ModelImageMimeType::png && source.mime != ModelImageMimeType::jpeg))
+            return Error{ErrorCode::invalid_argument, "Invalid deferred image description"};
+    } else if (expected.value() != source.elements[0])
         return Error{ErrorCode::invalid_argument,
                      "Image pixels do not match tightly packed RGBA8 rows"};
     return validate_source_stream(source);
@@ -122,7 +126,7 @@ struct ExportImageInput::Impl {
         if (source.mime == ModelImageMimeType::none)
             return begin_png();
         output.mime_type = source.mime;
-        if (source.mime == ModelImageMimeType::exr)
+        if (source.mime == ModelImageMimeType::exr || source.deferred_pixels)
             phase = Phase::preserve_source;
         else {
             encoded.resize(source.elements[1]);

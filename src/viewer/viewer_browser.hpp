@@ -1,6 +1,9 @@
 #pragma once
 
 #include "viewer_appearance.h"
+#include "viewer_browser_presentation.h"
+#include "viewer_preferences_store.hpp"
+#include "viewer_visualization.hpp"
 #include <elf3d/core/result.h>
 #include <elf3d/model.h>
 
@@ -35,14 +38,19 @@ struct ExternalEditorPaths {
 };
 
 struct ViewerPreferencesState {
+    VisualizationState visualization = default_visualization_state();
     std::filesystem::path storage_path;
     std::filesystem::path last_model_directory;
     std::uint64_t write_revision = 0;
     std::uint64_t attempted_revision = 0;
+    std::uint64_t saved_revision = 0;
     std::uint64_t writer_thread = 0;
     std::optional<Error> write_error;
     bool asynchronous_writes = false;
+    bool force_d24_depth_buffer = false;
+    std::optional<PreferencesWriteRequest> requested_save;
     ViewerAppearance appearance;
+    BrowserPresentationPreferences browser_presentation;
 };
 
 struct FileBrowserLocation {
@@ -50,7 +58,12 @@ struct FileBrowserLocation {
     std::filesystem::path directory;
 };
 
+enum class FileDialogAction {
+    open,
+    save,
+};
 struct FileBrowserState {
+    FileDialogAction open_action = FileDialogAction::open;
     bool request_open_modal = false;
     bool request_save_modal = false;
     std::array<char, 2048> folder_path{};
@@ -83,6 +96,7 @@ struct FileBrowserState {
     bool asynchronous_directory = false;
     bool open_modal_active = false;
     bool save_modal_active = false;
+    bool replace_confirmation_ready = false;
     bool directory_reading = false;
     bool locations_ready = false;
 };
@@ -90,17 +104,17 @@ struct FileBrowserState {
 struct FileBrowserFrameInput {
     bool escape_pressed = false;
     bool primary_double_clicked = false;
+    bool confirmation_down = false;
 };
 
-enum class FileDialogAction {
-    open,
-    save,
-};
+[[nodiscard]] std::optional<std::filesystem::path>
+build_replace_confirmation(FileBrowserState& browser, const FileBrowserFrameInput& input);
 
 struct FileDialogResult {
     FileDialogAction action;
     std::string path;
     ModelWriteOptions write_options;
+    bool confirm_replacements = false;
 };
 
 [[nodiscard]] Result<std::filesystem::path> path_from_utf8(std::string_view value) noexcept;
@@ -118,6 +132,9 @@ void push_unique_directory(std::vector<std::filesystem::path>& directories,
 
 void load_viewer_preferences(ViewerPreferencesState& preferences);
 void mark_viewer_preferences_changed(ViewerPreferencesState& preferences);
+[[nodiscard]] Result<void> request_viewer_preferences_save(ViewerPreferencesState& preferences,
+                                                           std::string layout);
+[[nodiscard]] Result<void> request_viewer_preferences_reset(ViewerPreferencesState& preferences);
 void remember_model_directory(ViewerPreferencesState& preferences,
                               const std::filesystem::path& model_path);
 void initialize_open_browser(FileBrowserState& browser, const ViewerPreferencesState& preferences,
@@ -133,7 +150,8 @@ void select_file_browser_file(FileBrowserState& browser, const std::filesystem::
 void clear_file_browser_selection(FileBrowserState& browser);
 void cancel_model_save(FileBrowserState& browser);
 [[nodiscard]] bool is_file_io_error(ErrorCode code) noexcept;
-[[nodiscard]] bool supported_model_path(const std::filesystem::path& path);
+[[nodiscard]] bool supported_model_path(const std::filesystem::path& path,
+                                        FileDialogAction action = FileDialogAction::open);
 [[nodiscard]] std::filesystem::path fallback_open_directory();
 [[nodiscard]] std::string format_file_size(std::uintmax_t bytes);
 [[nodiscard]] std::vector<FileBrowserLocation> discover_file_browser_locations();

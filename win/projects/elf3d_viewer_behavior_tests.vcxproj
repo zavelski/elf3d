@@ -50,6 +50,27 @@
       <ObjectFileName>$(IntDir)tests_viewer_viewer_behavior_test.obj</ObjectFileName>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\src\viewer\viewer_browser_preferences_ui.cpp"><ObjectFileName>$(IntDir)viewer_browser_preferences_ui.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_browser_presentation.cpp"><ObjectFileName>$(IntDir)viewer_browser_presentation.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_controls.cpp"><ObjectFileName>$(IntDir)viewer_document_browser_controls.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_glyphs.cpp"><ObjectFileName>$(IntDir)viewer_document_browser_glyphs.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_inspection.cpp"><ObjectFileName>$(IntDir)viewer_document_browser_inspection.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_material_filter.cpp"><ObjectFileName>$(IntDir)viewer_document_browser_material_filter.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_runtime_properties.cpp"><ObjectFileName>$(IntDir)viewer_document_browser_runtime_properties.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_sort.cpp"><ObjectFileName>$(IntDir)viewer_document_browser_sort.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_table.cpp"><ObjectFileName>$(IntDir)viewer_document_browser_table.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_tooltips.cpp"><ObjectFileName>$(IntDir)viewer_document_browser_tooltips.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_document_browser_transforms.cpp"><ObjectFileName>$(IntDir)viewer_document_browser_transforms.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_selection_actions.cpp"><ObjectFileName>$(IntDir)viewer_selection_actions.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_selection_visibility.cpp"><ObjectFileName>$(IntDir)viewer_selection_visibility.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_toolbar.cpp"><ObjectFileName>$(IntDir)viewer_toolbar.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_toolbar_layout.cpp"><ObjectFileName>$(IntDir)viewer_toolbar_layout.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_visualization.cpp"><ObjectFileName>$(IntDir)viewer_visualization.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_visualization_legacy.cpp"><ObjectFileName>$(IntDir)viewer_visualization_legacy.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_visualization_preferences.cpp"><ObjectFileName>$(IntDir)viewer_visualization_preferences.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_visualization_state.cpp"><ObjectFileName>$(IntDir)viewer_visualization_state.obj</ObjectFileName></ClCompile>
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ItemGroup>
     <Elf3DPrerequisite Include="$(Elf3DProductRoot)elf3d$(Elf3DSuffix).lib">
@@ -133,6 +154,9 @@
   <ItemGroup>
     <ClCompile Include="..\..\tests\viewer\viewer_session_test.cpp">
       <ObjectFileName>$(IntDir)tests_viewer_viewer_session.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\tests\viewer\viewer_panel_session_test.cpp">
+      <ObjectFileName>$(IntDir)tests_viewer_viewer_panel_session.obj</ObjectFileName>
     </ClCompile>
   </ItemGroup>
   <ItemDefinitionGroup>

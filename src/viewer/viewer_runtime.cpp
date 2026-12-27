@@ -26,23 +26,6 @@
 #include <utility>
 
 namespace elf3d::viewer {
-namespace {
-
-void retain_frame_sample(ViewerFrameContext& state, const ViewerFrameSample& sample)
-{
-    ++state.performance.captured_frame_count;
-    state.performance.frame_samples.push_back(sample);
-    std::size_t maximum_samples = 600U;
-    if (state.performance.frame_samples.size() > maximum_samples) {
-        state.performance.frame_samples.erase(
-            state.performance.frame_samples.begin(),
-            state.performance.frame_samples.begin() +
-                static_cast<std::ptrdiff_t>(state.performance.frame_samples.size() -
-                                            maximum_samples));
-    }
-}
-
-} // namespace
 
 [[noreturn]] void fatal_viewer_allocation_failure() noexcept
 {
@@ -84,18 +67,24 @@ void capture_context_diagnostics(const GraphicsContextSnapshot& graphics,
     diagnostics.default_samples = graphics.samples;
     diagnostics.default_srgb_capable = graphics.default_framebuffer_srgb ? 1 : 0;
     diagnostics.maximum_texture_size = graphics.maximum_texture_extent;
+    diagnostics.viewport_uses_reversed_z = graphics.viewport_uses_reversed_z;
 }
 
-void collect_save_shortcut(const InputSnapshot& input, const ViewerCapabilitySnapshot& capabilities,
-                           ViewerCommandDispatcher& commands)
+[[nodiscard]] bool file_shortcuts_blocked(const InputSnapshot& input) noexcept
 {
-    if (capabilities.scene_imported && !navigation_blocked_by_modal() && input.modifiers.control &&
-        input.key(InputKey::s).pressed && !input.text_input_owned) {
-        if (input.modifiers.shift)
-            commands.emit(ShowSaveDialogCommand{});
-        else
-            commands.emit(SaveModelCommand{});
-    }
+    return !input.window_focused || input.text_input_owned || !input.modifiers.control ||
+           input.modifiers.alt || input.modifiers.super || navigation_blocked_by_modal();
+}
+void collect_file_shortcuts(const InputSnapshot& input,
+                            const ViewerCapabilitySnapshot& capabilities,
+                            ViewerCommandDispatcher& commands)
+{
+    if (file_shortcuts_blocked(input))
+        return;
+    if (!input.modifiers.shift && input.key(InputKey::o).pressed)
+        commands.emit(ShowOpenDialogCommand{});
+    if (capabilities.scene_imported && input.key(InputKey::s).pressed)
+        commands.emit(ShowSaveDialogCommand{});
 }
 
 [[nodiscard]] bool camera_shortcuts_blocked(const InputSnapshot& input) noexcept
@@ -125,14 +114,15 @@ void collect_camera_shortcuts(const InputSnapshot& input,
 [[nodiscard]] bool tool_shortcuts_available(const ViewerAssembly& runtime,
                                             const InputSnapshot& input) noexcept
 {
-    return runtime.shell.show_3d_view && has_nonzero_extent(runtime.rendering.view_dimensions) &&
-           !input.text_input_owned && !navigation_blocked_by_modal();
+    return input.window_focused && runtime.shell.show_3d_view &&
+           has_nonzero_extent(runtime.rendering.view_dimensions) && !input.text_input_owned &&
+           !navigation_blocked_by_modal();
 }
 
 [[nodiscard]] bool selection_shortcut_pressed(const InputSnapshot& input) noexcept
 {
     return !input.button(InputButton::left).down && !input.button(InputButton::right).down &&
-           !input.modifiers.control && !input.modifiers.shift && input.key(InputKey::s).pressed;
+           input.modifiers == InputModifiers{.shift = true} && input.key(InputKey::s).pressed;
 }
 
 void collect_tool_shortcuts(ViewerAssembly& runtime, const InputSnapshot& input,
@@ -172,7 +162,11 @@ void collect_viewer_shortcuts(ViewerAssembly& runtime, const InputSnapshot& inpu
                               const ViewerCapabilitySnapshot& capabilities,
                               ViewerCommandDispatcher& commands)
 {
-    collect_save_shortcut(input, capabilities, commands);
+    // Releasing Shift or Ctrl before S must not turn a shortcut into a backward step.
+    const auto& s = input.key(InputKey::s);
+    auto& held = runtime.interaction.s_shortcut_held;
+    held = s.down && (s.pressed ? input.modifiers != InputModifiers{} : held);
+    collect_file_shortcuts(input, capabilities, commands);
     collect_camera_shortcuts(input, capabilities, commands);
     collect_tool_shortcuts(runtime, input, capabilities, commands);
     collect_escape_shortcut(runtime, input, capabilities, commands);
@@ -224,7 +218,8 @@ Result<void> handle_pending_model_files(ViewerAssembly& runtime)
     }
 
     const FileBrowserFrameInput browser_input{runtime.interaction.escape_pressed,
-                                              runtime.interaction.primary_double_clicked};
+                                              runtime.interaction.primary_double_clicked,
+                                              runtime.interaction.confirmation_down};
     const std::optional<FileDialogResult> open_result =
         build_open_modal(runtime.browser, runtime.preferences, runtime.scene, browser_input,
                          runtime.external_editor_workflow);
@@ -253,7 +248,8 @@ Result<void> handle_file_dialog_result(ViewerAssembly& runtime, const FileDialog
         return record_file_completion(runtime, completion);
     } else {
         const ViewerCommandCompletion completion = execute_viewer_save_request(
-            runtime, ModelSaveRequest{result.path, result.write_options});
+            runtime,
+            ModelSaveRequest{result.path, result.write_options, true, result.confirm_replacements});
         return record_file_completion(runtime, completion);
     }
 }
@@ -263,6 +259,9 @@ void build_viewer_panels(ViewerAssembly& runtime, ApplicationUiContext& applicat
 {
     ViewerFrameContext state = frame_context(runtime);
     SceneSession& scene = runtime.scene;
+    if (!runtime.hierarchy.browser.presentation_initialized)
+        apply_browser_preferences(runtime.hierarchy.browser,
+                                  runtime.preferences.browser_presentation);
     build_rendering_panel(dockspace_id, state, scene, *runtime.viewport, commands);
     ViewPanelContext view{dockspace_id,
                           state,
@@ -276,18 +275,22 @@ void build_viewer_panels(ViewerAssembly& runtime, ApplicationUiContext& applicat
     build_scene_hierarchy_panel(state, scene, *runtime.viewport, runtime.tools, commands);
     build_model_information(dockspace_id, state, scene);
     build_navigation_settings_window(dockspace_id, state, *runtime.viewport);
-    build_selection_panel(dockspace_id, state, scene, *runtime.viewport, runtime.tools);
+    build_selection_panel(dockspace_id,
+                          {state, scene, *runtime.viewport, runtime.tools.selection(), commands});
     build_measurement_panel(dockspace_id, state, scene, *runtime.viewport, runtime.tools);
     build_status_bar(state, *runtime.engine, scene, *runtime.viewport, runtime.tools);
     build_about_window(state);
     build_help_window(state);
     build_error_modal(state);
     build_save_error_modal(state);
+    synchronize_browser_preferences(runtime);
+    synchronize_visualization_preferences(runtime);
     state.shell.apply_dock_layout = false;
 }
 
 void begin_viewer_frame(ViewerAssembly& runtime) noexcept
 {
+    complete_viewer_view_frame(runtime);
     apply_viewer_appearance(runtime);
     runtime.scene_workflow.begin_frame();
     runtime.save_workflow.begin_frame();
@@ -302,65 +305,32 @@ void begin_viewer_frame(ViewerAssembly& runtime) noexcept
     const ViewerCapabilitySnapshot capabilities = viewer_capabilities(runtime);
     ViewerCommandDispatcher commands;
     commands.begin_frame(capabilities);
-    const ToolbarBuildContext chrome{
-        state,    runtime.toolbar_icons, *runtime.viewport, runtime.tools, capabilities,
-        commands, runtime.preferences};
-    build_main_menu(chrome);
-    build_toolbar(chrome);
+
+    // End all chrome borrows before commands can replace the Viewport.
+    {
+        const ToolbarBuildContext chrome{
+            state,    runtime.toolbar_icons, *runtime.viewport, runtime.tools, capabilities,
+            commands, runtime.preferences};
+        build_main_menu(chrome);
+        build_toolbar(chrome);
+    }
+
     collect_viewer_shortcuts(runtime, application.input(), capabilities, commands);
     const Result<void> dispatched = dispatch_viewer_commands(runtime, commands);
     if (!dispatched) {
         return dispatched.error();
     }
+
     const ImGuiID dockspace_id = build_main_dockspace(state);
     const Result<void> files = handle_pending_model_files(runtime);
     if (!files) {
         return files.error();
     }
+
     // Panels may submit Scene/Viewport references. No reset is safe afterward.
     runtime.session_replacement_allowed = false;
     build_viewer_panels(runtime, application, dockspace_id, commands);
     return dispatch_viewer_commands(runtime, commands);
-}
-
-void capture_frame_sample(ViewerAssembly& runtime, const ApplicationUpdateContext& context)
-{
-    ViewerFrameContext state = frame_context(runtime);
-    if (state.rendering.viewport_rendered_this_frame) {
-        state.rendering.statistics = runtime.viewport->render_statistics();
-        state.rendering.framebuffer_valid = runtime.viewport->framebuffer_valid();
-    }
-    ViewerFrameSample sample;
-    sample.frame_milliseconds = context.elapsed_seconds() * 1000.0;
-    sample.render_milliseconds = state.rendering.viewport_rendered_this_frame
-                                     ? state.rendering.statistics.cpu_total_milliseconds
-                                     : 0.0;
-    sample.navigation_scene_milliseconds =
-        std::max(0.0, sample.frame_milliseconds - sample.render_milliseconds);
-    sample.input_to_present_proxy_milliseconds = sample.frame_milliseconds;
-    if (state.rendering.viewport_rendered_this_frame) {
-        sample.render = state.rendering.statistics;
-    }
-
-    const Result<PickingStatistics> picking = runtime.viewport->picking_statistics();
-    if (picking &&
-        (picking.value().lifetime_gpu_requests != state.performance.sampled_picking_gpu_requests ||
-         picking.value().lifetime_cpu_fallbacks !=
-             state.performance.sampled_picking_cpu_fallbacks)) {
-        sample.picking = picking.value();
-        state.performance.sampled_picking_gpu_requests = picking.value().lifetime_gpu_requests;
-        state.performance.sampled_picking_cpu_fallbacks = picking.value().lifetime_cpu_fallbacks;
-    }
-    sample.window_dimensions = context.window_extent();
-    sample.framebuffer_dimensions = context.framebuffer_extent();
-    sample.view_dimensions = state.rendering.view_dimensions;
-    sample.target_dimensions = state.rendering.render_target_dimensions;
-    sample.render_scale_percent = state.rendering.diagnostic_render_scale_percent;
-    sample.vsync_enabled = state.rendering.vsync_enabled;
-    sample.standard_shading = state.rendering.shading_mode == RenderShadingMode::standard;
-    sample.rendered_3d = state.rendering.viewport_rendered_this_frame;
-    retain_frame_sample(state, sample);
-    state.rendering.viewport_rendered_this_frame = false;
 }
 
 void update_input_state(ViewerAssembly& runtime, const ApplicationUpdateContext& context)
@@ -369,6 +339,9 @@ void update_input_state(ViewerAssembly& runtime, const ApplicationUpdateContext&
     runtime.interaction.navigation_active = false;
     runtime.interaction.application_focused = context.focused();
     runtime.interaction.escape_pressed = context.input().key(InputKey::escape).pressed;
+    runtime.interaction.confirmation_down = context.input().key(InputKey::enter).down ||
+                                            context.input().key(InputKey::space).down ||
+                                            context.input().button(InputButton::left).down;
     const InputTransition& primary = context.input().button(InputButton::left);
     if (primary.click_count == 2) {
         runtime.interaction.primary_double_clicked = true;
@@ -428,6 +401,12 @@ class ViewerApplication final : public Application {
     {
     }
 
+    [[nodiscard]] bool load_startup_depth_preference()
+    {
+        load_viewer_preferences(runtime_.preferences);
+        return runtime_.preferences.force_d24_depth_buffer;
+    }
+
     [[nodiscard]] Result<void> start(ApplicationContext& context) noexcept override
     {
         try {
@@ -465,12 +444,6 @@ class ViewerApplication final : public Application {
 
     void stop(ApplicationContext& context) noexcept override
     {
-        if (!smoke_mode_) {
-            const auto saved = save_viewer_layout(runtime_.shell, runtime_.preferences);
-            if (!saved) {
-                std::cerr << saved.error().message() << '\n';
-            }
-        }
         if (runtime_.viewport_interaction_owner.is_valid()) {
             context.interaction_arbiter().destroy_owner(runtime_.viewport_interaction_owner);
         }
@@ -491,7 +464,8 @@ class ViewerApplication final : public Application {
             return initialized.error();
         }
 
-        load_viewer_preferences(runtime_.preferences);
+        runtime_.rendering.visualization = runtime_.preferences.visualization;
+        restore_visualization_settings(runtime_.rendering);
         if (!smoke_mode_) {
             const auto layout = load_viewer_layout(runtime_.shell, runtime_.preferences);
             if (!layout) {
@@ -558,6 +532,7 @@ class ViewerApplication final : public Application {
 
     [[nodiscard]] Result<void> update_impl(ApplicationUpdateContext& context)
     {
+        // Observe the completed render before a controller can retire its Scene.
         begin_viewer_frame(runtime_);
         ++update_count_;
         const Result<void> smoke_frame = validate_smoke_frame();
@@ -565,7 +540,6 @@ class ViewerApplication final : public Application {
             return smoke_frame.error();
         }
 
-        capture_frame_sample(runtime_, context);
         update_input_state(runtime_, context);
         synchronize_presentation_mode(runtime_, context);
         const Result<void> startup = complete_deferred_startup();
@@ -594,23 +568,22 @@ class ViewerApplication final : public Application {
            code == ErrorCode::unsupported_graphics_version;
 }
 
-[[nodiscard]] const char* first_viewer_argument(int argument_count, char** arguments) noexcept
+[[nodiscard]] bool viewer_smoke_mode(int argument_count, char** arguments) noexcept
 {
-    return argument_count >= 2 && arguments != nullptr ? arguments[1] : nullptr;
+    return argument_count >= 2 && arguments && arguments[1] &&
+           std::string_view{arguments[1]} == "--smoke";
 }
 
 int run_viewer_entry(int argument_count, char** arguments)
 {
     try {
-        const char* first_argument = first_viewer_argument(argument_count, arguments);
-        const bool smoke_mode =
-            first_argument != nullptr && std::string_view{first_argument} == "--smoke";
-        std::optional<std::string> initial_model_path =
-            initial_viewer_model_path(argument_count, arguments, smoke_mode);
-        ViewerApplication application{viewer_asset_root(argument_count, arguments),
-                                      std::move(initial_model_path), smoke_mode};
+        const bool smoke_mode = viewer_smoke_mode(argument_count, arguments);
+        ViewerApplication application{
+            viewer_asset_root(argument_count, arguments),
+            initial_viewer_model_path(argument_count, arguments, smoke_mode), smoke_mode};
         ApplicationOptions options;
         options.title = "Elf3D Viewer";
+        options.force_d24_depth_buffer = application.load_startup_depth_preference();
         options.initial_window_extent = {1600, 900};
         options.presentation_mode = PresentationMode::synchronized;
         options.initial_visibility =

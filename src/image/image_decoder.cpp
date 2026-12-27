@@ -107,7 +107,8 @@ class PngImage final {
     return Error{ErrorCode::image_decode_failed, std::string{prefix} + ": " + std::string{message}};
 }
 
-[[nodiscard]] Result<DecodedImage> decode_png(std::span<const std::byte> encoded)
+[[nodiscard]] Result<DecodedImage> decode_png(std::span<const std::byte> encoded,
+                                              DecodeFormat format)
 {
     PngImage owner;
     png_image& image = owner.value();
@@ -125,8 +126,16 @@ class PngImage final {
     result.width = image.width;
 
     result.height = image.height;
-    result.pixels.resize(decoded_size.value());
-    image.format = PNG_FORMAT_RGBA;
+    if (format == DecodeFormat::linear_rgba16) {
+        if (decoded_size.value() > maximum_decoded_bytes / 2)
+            return Error{ErrorCode::decoded_image_size_overflow,
+                         "Decoded RGBA16 image size exceeds the 256 MiB limit"};
+        result.pixels.resize(decoded_size.value() * 2);
+        image.format = PNG_FORMAT_LINEAR_RGB_ALPHA;
+    } else {
+        result.pixels.resize(decoded_size.value());
+        image.format = PNG_FORMAT_RGBA;
+    }
     if (png_image_finish_read(&image, nullptr, result.pixels.data(), 0, nullptr) == 0) {
         return png_decode_error("PNG pixel decoding failed", image.message);
     }
@@ -333,19 +342,28 @@ void copy_cmyk_scanline(JpegContext& context, std::size_t row_index)
 
 } // namespace
 
-Result<DecodedImage> decode_image(std::span<const std::byte> encoded) noexcept
+bool is_rgb16_png(std::span<const std::byte> encoded) noexcept
+{
+    // Bit depth and colour type in IHDR. The decoder still validates the stream.
+    return encoded.size() >= 26 && has_png_signature(encoded) && encoded[24] == std::byte{16} &&
+           encoded[25] == std::byte{PNG_COLOR_TYPE_RGB};
+}
+
+Result<DecodedImage> decode_image(std::span<const std::byte> encoded, DecodeFormat format) noexcept
 {
     if (encoded.empty()) {
         return Error{ErrorCode::image_decode_failed, "Image decoding requires encoded bytes"};
     }
     if (encoded.size() > maximum_encoded_bytes) {
         return Error{ErrorCode::image_resource_limit_exceeded,
-                     "Encoded image exceeds the 64 MiB decoder limit"};
+                     "Encoded image exceeds the 128 MiB decoder limit"};
     }
 
     try {
+        if (format == DecodeFormat::linear_rgba16 && !is_rgb16_png(encoded))
+            return Error{ErrorCode::image_decode_failed, "Linear RGBA16 requires an RGB16 PNG"};
         if (has_png_signature(encoded)) {
-            return decode_png(encoded);
+            return decode_png(encoded, format);
         }
         if (has_jpeg_signature(encoded)) {
             return decode_jpeg(encoded);

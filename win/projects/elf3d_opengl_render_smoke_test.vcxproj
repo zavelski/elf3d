@@ -50,11 +50,14 @@
     <ClCompile Include="..\..\tests\integration\opengl_render_smoke_test.cpp">
       <ObjectFileName>$(IntDir)tests_integration_opengl_render_smoke_test.obj</ObjectFileName>
     </ClCompile>
+    <ClCompile Include="..\..\tests\integration\foreign_state_checks.cpp"><ObjectFileName>$(IntDir)tests_integration_foreign_state_checks.obj</ObjectFileName></ClCompile>
+    <ClInclude Include="..\..\tests\integration\foreign_state_checks.h" />
     <ClCompile Include="..\..\tests\integration\mesh_preparation_checks.cpp"><ObjectFileName>$(IntDir)tests_integration_mesh_preparation_checks.obj</ObjectFileName></ClCompile>
     <ClInclude Include="..\..\tests\integration\mesh_preparation_checks.h" />
     <ClCompile Include="..\..\tests\integration\texture_preparation_checks.cpp"><ObjectFileName>$(IntDir)tests_integration_texture_preparation_checks.obj</ObjectFileName></ClCompile>
     <ClCompile Include="..\..\tests\integration\auxiliary_preparation_checks.cpp"><ObjectFileName>$(IntDir)tests_integration_auxiliary_preparation_checks.obj</ObjectFileName></ClCompile>
     <ClInclude Include="..\..\tests\integration\auxiliary_preparation_checks.h" />
+    <ClCompile Include="..\..\tests\integration\ambient_occlusion_checks.cpp"><ObjectFileName>$(IntDir)tests_integration_ambient_occlusion_checks.obj</ObjectFileName></ClCompile>
     <ClCompile Include="..\..\tests\integration\pipeline_preparation_checks.cpp"><ObjectFileName>$(IntDir)tests_integration_pipeline_preparation_checks.obj</ObjectFileName></ClCompile>
     <ClInclude Include="..\..\tests\integration\pipeline_preparation_checks.h" />
     <ClCompile Include="..\..\tests\integration\cube_preparation_checks.cpp"><ObjectFileName>$(IntDir)tests_integration_cube_preparation_checks.obj</ObjectFileName></ClCompile>

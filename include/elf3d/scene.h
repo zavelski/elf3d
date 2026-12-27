@@ -44,6 +44,8 @@ struct SceneStatistics {
     std::uint64_t materials_with_normal_textures = 0;
     std::uint64_t materials_with_occlusion_textures = 0;
     std::uint64_t materials_with_emissive_textures = 0;
+    // Bound runtime primitive instances with a usable lightmap and matching UV set.
+    std::uint64_t lightmapped_primitives = 0;
 
     bool operator==(const SceneStatistics&) const = default;
 };
@@ -249,6 +251,12 @@ class ELF3D_API Scene final {
     [[nodiscard]] Result<Transform> local_transform(EntityId entity) const noexcept;
     [[nodiscard]] Result<void> set_local_matrix(EntityId entity, const Float4x4& matrix) noexcept;
     [[nodiscard]] Result<Float4x4> local_matrix(EntityId entity) const noexcept;
+
+    // Authoritative CPU transforms. The float API above remains available for display clients.
+    [[nodiscard]] Result<void> set_precise_local_matrix(EntityId entity,
+                                                        const Double4x4& matrix) noexcept;
+    [[nodiscard]] Result<Double4x4> precise_local_matrix(EntityId entity) const noexcept;
+    [[nodiscard]] Result<Double4x4> precise_world_matrix(EntityId entity) const noexcept;
     // Names are copied as UTF-8. The returned view is invalidated by renaming
     // or destroying the entity or Scene.
     [[nodiscard]] Result<void> set_entity_name(EntityId entity, std::string_view name) noexcept;
@@ -319,8 +327,12 @@ class ELF3D_API Scene final {
     [[nodiscard]] SceneStatistics statistics() const noexcept;
     // Read-only canonical data; absent for procedural or retired Scenes. The
     // borrowed view and its children expire on take_document() or destruction.
+    // Image spans also expire on release_decoded_image_pixels().
     // Runtime entity/asset edits are not written back to this Document.
     [[nodiscard]] std::optional<DocumentView> document() const noexcept;
+    // After graphics preparation, drop recoverable PNG/JPEG pixels on the
+    // owning thread. Requires no outstanding readers. Cache misses decode again.
+    void release_decoded_image_pixels() noexcept;
     // Transfers canonical ownership without copying and retires this Scene,
     // releasing its GPU/picking caches. All Scene IDs/handles/views are invalid
     // afterward; Document IDs survive. Error leaves the Scene unchanged.

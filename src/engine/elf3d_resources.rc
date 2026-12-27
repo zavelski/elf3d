@@ -1,2 +1,4 @@
 #include "resource_ids.h"
 ELF3D_STUDIO_ENVIRONMENT_RESOURCE_ID RCDATA "studio_environment_v3.ibl"
+ELF3D_PALACE_ENVIRONMENT_RESOURCE_ID RCDATA "palace_environment_v3.ibl"
+ELF3D_INTERIOR_ENVIRONMENT_RESOURCE_ID RCDATA "interior_environment_v3.ibl"

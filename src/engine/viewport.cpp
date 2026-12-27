@@ -92,6 +92,18 @@ EnvironmentLighting Viewport::environment_lighting() const noexcept
                                                           : EnvironmentLighting{};
 }
 
+void Viewport::set_environment_preset(EnvironmentPreset preset) noexcept
+{
+    if (impl_ != nullptr && impl_->viewport != nullptr)
+        impl_->viewport->set_environment_preset(preset);
+}
+
+EnvironmentPreset Viewport::environment_preset() const noexcept
+{
+    return impl_ != nullptr && impl_->viewport != nullptr ? impl_->viewport->environment_preset()
+                                                          : default_environment_preset;
+}
+
 void Viewport::set_display_transform(const DisplayTransform& transform) noexcept
 {
     if (impl_ != nullptr && impl_->viewport != nullptr) {
@@ -116,6 +128,17 @@ RenderShadingMode Viewport::render_shading_mode() const noexcept
 {
     return impl_ != nullptr && impl_->viewport != nullptr ? impl_->viewport->render_shading_mode()
                                                           : RenderShadingMode::standard;
+}
+
+Result<void> Viewport::set_render_style(const RenderStyleOptions& style) noexcept
+{
+    if (!impl_ || !impl_->viewport)
+        return Error{ErrorCode::graphics_shutdown, "Viewport is unavailable"};
+    return impl_->viewport->set_render_style(style);
+}
+RenderStyleOptions Viewport::render_style() const noexcept
+{
+    return impl_ && impl_->viewport ? impl_->viewport->render_style() : RenderStyleOptions{};
 }
 
 void Viewport::set_backface_culling_enabled(bool enabled) noexcept
@@ -505,6 +528,7 @@ Result<void> Viewport::render(const Scene& scene, EntityId camera_entity) noexce
 {
     ViewportRenderOptions options;
     options.shading_mode = render_shading_mode();
+    options.style = render_style();
     return render(scene, camera_entity, options);
 }
 

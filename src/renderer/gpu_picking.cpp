@@ -20,17 +20,32 @@
 namespace elf3d::renderer {
 namespace {
 
+[[nodiscard]] bool surface_depth(float depth, math::DepthConvention convention) noexcept
+{
+    return depth >= 0.0F && depth <= 1.0F &&
+           depth != (convention == math::DepthConvention::reversed ? 0.0F : 1.0F);
+}
+
+[[nodiscard]] Result<Float3> unproject_depth(const RenderList& list, Extent2D extent,
+                                             Float2 position_pixels, float depth) noexcept
+{
+    if (list.depth_convention == math::DepthConvention::reversed)
+        return math::unproject_reversed_viewport_point(list.view_matrix, list.projection_matrix,
+                                                       extent, position_pixels, depth);
+    return math::unproject_viewport_point(list.view_matrix, list.projection_matrix, extent,
+                                          position_pixels, depth);
+}
+
 [[nodiscard]] std::optional<GpuPickHit>
 make_gpu_pick_hit(const RenderList& list, const RenderItem& item, graphics::PickingPixel pixel,
                   Extent2D extent, Float2 position_pixels) noexcept
 {
-    if (extent.width == 0 || extent.height == 0 || !std::isfinite(pixel.depth) ||
-        pixel.depth < 0.0F || pixel.depth >= 1.0F) {
+    if (extent.width == 0 || extent.height == 0 ||
+        !surface_depth(pixel.depth, list.depth_convention)) {
         return std::nullopt;
     }
 
-    const Result<Float3> world = math::unproject_viewport_point(
-        list.view_matrix, list.projection_matrix, extent, position_pixels, pixel.depth);
+    const auto world = unproject_depth(list, extent, position_pixels, pixel.depth);
     if (!world) {
         return std::nullopt;
     }
@@ -141,7 +156,8 @@ picking_draw_description(const RenderList& list, const RenderItem& item,
 }
 
 [[nodiscard]] std::optional<float> weighted_focus_depth(std::span<const float> depths,
-                                                        Extent2D extent) noexcept
+                                                        Extent2D extent,
+                                                        math::DepthConvention convention) noexcept
 {
     double weighted_depth = 0.0;
     double total_weight = 0.0;
@@ -149,7 +165,7 @@ picking_draw_description(const RenderList& list, const RenderItem& item,
         for (std::uint32_t x = 0; x < extent.width; ++x) {
             const std::size_t index = static_cast<std::size_t>(y) * extent.width + x;
             const float depth = depths[index];
-            if (!std::isfinite(depth) || depth <= 0.0F || depth >= 1.0F) {
+            if (depth == 0.0F || !surface_depth(depth, convention)) {
                 continue;
             }
 
@@ -177,8 +193,7 @@ picking_draw_description(const RenderList& list, const RenderItem& item,
 
     const Float2 position{static_cast<float>(viewport_extent.width) * 0.5F,
                           static_cast<float>(viewport_extent.height) * 0.5F};
-    const Result<Float3> anchor = math::unproject_viewport_point(
-        list.view_matrix, list.projection_matrix, viewport_extent, position, *depth);
+    const auto anchor = unproject_depth(list, viewport_extent, position, *depth);
     return anchor && math::is_finite(anchor.value()) ? std::optional<Float3>{anchor.value()}
                                                      : std::nullopt;
 }
@@ -263,7 +278,10 @@ Result<GpuPickResult> Renderer::gpu_pick(const scene::Storage& scene_storage,
 
     const double pass_begin = device_->monotonic_time_milliseconds();
     Result<RenderList> list_result = build_render_list(
-        scene_storage, request.camera, request.viewport_extent, visibility, clipping_filter);
+        scene_storage, request.camera, request.viewport_extent,
+        RenderListFilters{std::span<const scene::VisibilityFilter, 1>{&visibility, 1U},
+                          std::span<const clipping::ClippingFilter, 1>{&clipping_filter, 1U}, false,
+                          true, device_->depth_convention()});
     if (!list_result) {
         return list_result.error();
     }
@@ -316,7 +334,10 @@ Result<GpuFocusDepthAnchorResult> Renderer::gpu_focus_depth_anchor(
 
     const double pass_begin = device_->monotonic_time_milliseconds();
     Result<RenderList> list_result = build_render_list(
-        scene_storage, request.camera, request.viewport_extent, visibility, clipping_filter);
+        scene_storage, request.camera, request.viewport_extent,
+        RenderListFilters{std::span<const scene::VisibilityFilter, 1>{&visibility, 1U},
+                          std::span<const clipping::ClippingFilter, 1>{&clipping_filter, 1U}, false,
+                          true, device_->depth_convention()});
     if (!list_result) {
         return list_result.error();
     }
@@ -356,7 +377,8 @@ Result<GpuFocusDepthAnchorResult> Renderer::gpu_focus_depth_anchor(
     result.pass_milliseconds = pass_end - pass_begin;
     result.readback_milliseconds = device_->monotonic_time_milliseconds() - readback_begin;
     result.world_position = focus_world_position(
-        list, request.viewport_extent, weighted_focus_depth(depths.value(), target_extent));
+        list, request.viewport_extent,
+        weighted_focus_depth(depths.value(), target_extent, list.depth_convention));
     return result;
 }
 

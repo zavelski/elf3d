@@ -121,6 +121,46 @@ template <typename Value>
     return false;
 }
 
+[[nodiscard]] bool parse_boolean_setting(std::string_view name, std::string_view value,
+                                         Options& options)
+{
+    if (value != "true" && value != "false")
+        return false;
+    const bool enabled = value == "true";
+    if (name == "--edges")
+        options.style.wireframe.enabled = enabled;
+    else if (name == "--density-fading")
+        options.style.wireframe.density_fading = enabled;
+    else if (name == "--hidden-edges")
+        options.style.wireframe.show_hidden_edges = enabled;
+    else
+        options.validate_material = enabled;
+    return true;
+}
+
+[[nodiscard]] bool parse_shading(std::string_view value, Options& options)
+{
+    if (value == "solid_wireframe") {
+        options.shading = RenderShadingMode::solid;
+        options.style.wireframe.enabled = true;
+        return true;
+    }
+    constexpr std::array<std::string_view, 8> names{"standard",   "unlit",    "textured",
+                                                    "solid",      "normals",  "face_orientation",
+                                                    "uv_checker", "wireframe"};
+    constexpr std::array modes{RenderShadingMode::standard,   RenderShadingMode::unlit,
+                               RenderShadingMode::textured,   RenderShadingMode::solid,
+                               RenderShadingMode::normals,    RenderShadingMode::face_orientation,
+                               RenderShadingMode::uv_checker, RenderShadingMode::wireframe};
+    for (std::size_t index = 0; index < names.size(); ++index) {
+        if (value != names[index])
+            continue;
+        options.shading = modes[index];
+        return true;
+    }
+    return false;
+}
+
 [[nodiscard]] bool parse_render_setting(std::string_view name, std::string_view value,
                                         Options& options)
 {
@@ -144,16 +184,18 @@ template <typename Value>
         options.camera_matrix = matrix_value(value);
         return options.camera_matrix.has_value();
     }
-    if (name == "--shading") {
-        if (value == "standard") {
-            options.shading = elf3d::RenderShadingMode::standard;
-            return true;
-        }
-        if (value == "unlit") {
-            options.shading = elf3d::RenderShadingMode::unlit;
-            return true;
-        }
-        return false;
+    if (name == "--shading")
+        return parse_shading(value, options);
+    if (name == "--environment-preset") {
+        if (value == "palace")
+            options.environment_preset = EnvironmentPreset::palace;
+        else if (value == "studio")
+            options.environment_preset = EnvironmentPreset::studio;
+        else if (value == "interior")
+            options.environment_preset = EnvironmentPreset::interior;
+        else
+            return false;
+        return true;
     }
     if (name == "--tone") {
         if (value == "standard") {
@@ -170,16 +212,9 @@ template <typename Value>
         }
         return false;
     }
-    if (name == "--validate-material") {
-        if (value == "true") {
-            options.validate_material = true;
-            return true;
-        }
-        if (value == "false") {
-            options.validate_material = false;
-            return true;
-        }
-        return false;
+    if (name == "--validate-material" || name == "--hidden-edges" || name == "--edges" ||
+        name == "--density-fading") {
+        return parse_boolean_setting(name, value, options);
     }
     if (!number) {
         return false;
@@ -196,6 +231,8 @@ template <typename Value>
         options.lighting.diffuse_intensity = *number;
     } else if (name == "--environment") {
         options.environment.intensity = *number;
+    } else if (name == "--ao" && *number >= 0 && *number <= 1) {
+        options.environment.screen_space_ao_strength = *number;
     } else if (name == "--rotation") {
         options.environment.rotation_radians = *number;
     } else if (name == "--exposure") {
@@ -204,6 +241,63 @@ template <typename Value>
         return false;
     }
     return true;
+}
+
+constexpr std::array<std::pair<std::string_view, LightmapMode>, 4> lightmap_modes{{
+    {"auto", LightmapMode::automatic},
+    {"realtime", LightmapMode::realtime},
+    {"only", LightmapMode::lightmap_only},
+    {"baked-pbr", LightmapMode::baked_pbr},
+}};
+
+[[nodiscard]] std::string_view lightmap_mode_name(LightmapMode mode) noexcept
+{
+    for (const auto& [name, candidate] : lightmap_modes) {
+        if (mode == candidate)
+            return name;
+    }
+    return "unknown";
+}
+
+[[nodiscard]] bool parse_lightmap_mode(std::string_view value, EnvironmentLighting& environment)
+{
+    for (const auto& [label, mode] : lightmap_modes) {
+        if (value == label) {
+            environment.lightmap_mode = mode;
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool parse_lightmap_setting(std::string_view name, std::string_view value,
+                                          EnvironmentLighting& environment)
+{
+    if (name == "--lightmap-mode")
+        return parse_lightmap_mode(value, environment);
+
+    const auto number = float_value(value);
+    if (!number)
+        return false;
+    if (name == "--lightmap-intensity" && *number >= 0.0F && *number <= 4.0F) {
+        environment.lightmap_intensity = *number;
+        return true;
+    }
+    if (name == "--lightmap-exposure" && *number >= -16.0F && *number <= 16.0F) {
+        environment.lightmap_exposure_ev = *number;
+        return true;
+    }
+    return false;
+}
+
+[[nodiscard]] bool parse_option(std::string_view name, std::string_view value, Options& options,
+                                Presence& presence)
+{
+    if (name.starts_with("--lightmap-"))
+        return parse_lightmap_setting(name, value, options.environment);
+
+    return parse_required(name, value, options, presence) ||
+           parse_render_setting(name, value, options);
 }
 
 [[nodiscard]] std::optional<Options> parse_options(int count, char** values)
@@ -217,8 +311,7 @@ template <typename Value>
 
         const std::string_view name{values[index]};
         const std::string_view value{values[index + 1]};
-        if (!parse_required(name, value, options, presence) &&
-            !parse_render_setting(name, value, options)) {
+        if (!parse_option(name, value, options, presence)) {
             return std::nullopt;
         }
     }
@@ -232,15 +325,26 @@ template <typename Value>
 
 void print_usage()
 {
-    std::cerr << "Usage: elf3d_render_quality_capture --model <path|procedural-material> "
-                 "--extent <width>x<height> "
-                 "--camera authored-first|authored-opposite|fit-front|fit-back|matrix "
-                 "[--matrix <16-column-major-values>] --output <png> --metadata <json> "
-                 "[--fov <radians>] [--near <distance>] [--far <distance>] "
-                 "[--background <r,g,b,a>] "
-                 "[--shading standard|unlit] [--ambient <value>] [--directional <value>] "
-                 "[--environment <value>] [--rotation <radians>] [--exposure <ev>] "
-                 "[--tone pbr-neutral|none] [--validate-material true|false]\n";
+    std::cerr
+        << "Usage: elf3d_render_quality_capture --model <path|procedural-material> "
+           "--extent <width>x<height> "
+           "--camera authored-first|authored-opposite|fit-front|fit-back|matrix "
+           "[--matrix <16-column-major-values>] --output <png> --metadata <json> "
+           "[--fov <radians>] [--near <distance>] [--far <distance>] "
+           "[--background <r,g,b,a>] "
+           "[--shading "
+           "standard|unlit|solid|solid_wireframe|wireframe|textured|normals|face_orientation|uv_"
+           "checker] "
+           "[--ambient <value>] "
+           "[--directional "
+           "<value>] "
+           "[--environment-preset palace|studio|interior] [--environment <value>] [--rotation "
+           "<radians>] "
+           "[--exposure <ev>] [--ao <0..1>] "
+           "[--lightmap-mode auto|realtime|only|baked-pbr] [--lightmap-intensity <0..4>] "
+           "[--lightmap-exposure <-16..16>] "
+           "[--edges true|false] [--hidden-edges true|false] [--density-fading true|false] "
+           "[--tone standard|pbr-neutral|none] [--validate-material true|false]\n";
 }
 
 } // namespace elf3d::capture_tool

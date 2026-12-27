@@ -233,9 +233,11 @@ void Renderer::release_scene(SceneId id) noexcept
 GraphicsRetirementStatus Renderer::retirement_status() const noexcept
 {
     auto status = cache_->retired_status;
-    if (environment_preparation_ && environment_preparation_->needs_retirement()) {
-        status.shared_preparations = 1;
-        status.shared_texture_bytes = environment_preparation_->allocated_bytes();
+    for (const auto& slot : environments_) {
+        if (slot.preparation && slot.preparation->needs_retirement()) {
+            ++status.shared_preparations;
+            status.shared_texture_bytes += slot.preparation->allocated_bytes();
+        }
     }
     if (pipelines_ && pipelines_->needs_retirement())
         ++status.shared_preparations;
@@ -273,10 +275,16 @@ Renderer::advance_retirement_unit(const graphics::ResourceRetirementBudget& budg
     auto step = [&]() -> Result<GraphicsRetirementStep> {
         if (!cache_->retired_scenes.empty())
             return cache_->retire_scene_unit(*device_, budget);
+        EnvironmentPreparation* pending_environment = nullptr;
+        for (const auto& slot : environments_) {
+            if (slot.preparation && slot.preparation->needs_retirement()) {
+                pending_environment = slot.preparation.get();
+                break;
+            }
+        }
         cache_->retirement_attempt.phase =
-            shared_retirement_phase(pipelines_.get(), environment_preparation_.get(), *device_);
-        return retire_shared_preparations(*device_, pipelines_.get(),
-                                          environment_preparation_.get(), budget);
+            shared_retirement_phase(pipelines_.get(), pending_environment, *device_);
+        return retire_shared_preparations(*device_, pipelines_.get(), pending_environment, budget);
     }();
     const auto end = device_->monotonic_time_milliseconds();
     if (step && (step.value().driver_calls > budget.driver_calls ||

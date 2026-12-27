@@ -152,9 +152,9 @@ void append_unsigned(std::string& output, std::uint32_t value)
     output.append(buffer.data(), static_cast<std::size_t>(result.ptr - buffer.data()));
 }
 
-void append_float(std::string& output, float value)
+template <typename Number> static void append_number(std::string& output, Number value)
 {
-    if (value == 0.0F) {
+    if (value == 0) {
         output.push_back('0');
         return;
     }
@@ -163,6 +163,16 @@ void append_float(std::string& output, float value)
                                                       value, std::chars_format::general);
     ELF3D_ASSERT(result.ec == std::errc{});
     output.append(buffer.data(), static_cast<std::size_t>(result.ptr - buffer.data()));
+}
+
+void append_float(std::string& output, float value)
+{
+    append_number(output, value);
+}
+
+void append_matrix_element(std::string& output, double value)
+{
+    append_number(output, value);
 }
 
 void append_float2(std::string& output, Float2 value)

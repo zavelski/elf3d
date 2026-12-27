@@ -94,8 +94,7 @@ void draw_clipped_file_rows(FileBrowserState& browser, BrowserFileRequests& requ
     }
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
-    const char* message =
-        reading ? "Reading folder..." : "No matching folders or .gltf/.glb files.";
+    const char* message = reading ? "Reading folder..." : "No matching folders or files.";
     ImGui::TextDisabled("%s", filtering && !reading ? "Filtering files..." : message);
     return true;
 }

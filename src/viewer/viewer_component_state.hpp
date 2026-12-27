@@ -14,8 +14,10 @@
 #include "viewer_appearance.h"
 #include "viewer_document_browser.hpp"
 #include "viewer_tools.hpp"
+#include "viewer_visualization.hpp"
 
 namespace elf3d::viewer {
+struct BrowserUiObservation;
 
 struct LoadFailure {
     std::string source_path;
@@ -23,6 +25,7 @@ struct LoadFailure {
 };
 
 struct RetainedViewportFrameKey {
+    RenderStyleOptions style;
     SceneId scene;
     EntityId camera;
     Extent2D target_extent;
@@ -49,6 +52,7 @@ struct ViewerShellState {
     bool show_scene_hierarchy = true;
     bool show_model_information = true;
     bool show_rendering_panel = true;
+    bool focus_rendering_panel = false;
     bool show_selection_panel = true;
     bool expand_selection_settings = false;
     bool show_measurement_panel = true;
@@ -57,8 +61,10 @@ struct ViewerShellState {
     bool show_about = false;
     std::optional<ViewerHelpTopic> help_topic;
     bool reset_dock_layout = false;
+    bool reset_all_layout_settings = false;
     bool layout_read_only = false;
     bool dock_layout_initialized = false;
+    bool migrate_legacy_inspector_layout = false;
     bool apply_dock_layout = false;
     ImGuiID dock_center_id = 0;
     ImGuiID dock_right_id = 0;
@@ -67,7 +73,13 @@ struct ViewerShellState {
     float toolbar_height = 0.0F;
 };
 
+enum class ViewerViewPresentation { live, holding, first_frame };
+
 struct ViewerRenderingState {
+    VisualizationState visualization = default_visualization_state();
+    ViewerViewPresentation presentation = ViewerViewPresentation::live;
+    bool has_presented_image = false;
+    std::string previous_view_notice;
     SceneId graphics_scene;
     GraphicsPreparationBudget graphics_budget;
     SceneGraphicsPreparationReport graphics_report;
@@ -76,9 +88,10 @@ struct ViewerRenderingState {
     Extent2D view_dimensions;
     Extent2D render_target_dimensions;
     bool framebuffer_valid = false;
-    std::array<float, 4> clear_color{213.0F / 255.0F, 227.0F / 255.0F, 240.0F / 255.0F, 1.0F};
+    std::array<float, 4> clear_color{1.0F, 1.0F, 1.0F, 1.0F};
     BasicLighting lighting;
     EnvironmentLighting environment_lighting;
+    EnvironmentPreset environment_preset = default_environment_preset;
     DisplayTransform display_transform;
     RenderStatistics statistics;
     RenderShadingMode shading_mode = RenderShadingMode::standard;
@@ -135,6 +148,7 @@ struct ViewerGraphicsDiagnosticsState {
     int default_samples = 0;
     int default_srgb_capable = 0;
     int maximum_texture_size = 0;
+    bool viewport_uses_reversed_z = false;
 };
 
 struct ViewerNotificationState {
@@ -148,9 +162,11 @@ struct ViewerNotificationState {
 struct ViewerInteractionFrameState {
     bool navigation_active = false;
     bool application_focused = true;
+    bool s_shortcut_held = false;
     double frame_delta_seconds = 0.0;
     bool escape_pressed = false;
     bool primary_double_clicked = false;
+    bool confirmation_down = false;
 };
 
 struct SceneHierarchyComponentState {
@@ -180,6 +196,8 @@ struct ViewerFrameContext {
     SceneHierarchyComponentState& hierarchy;
     ViewerPresentationResources& presentation;
     PendingFileInputState& pending_files;
+    std::uint64_t lightmapped_primitives = 0;
+    BrowserUiObservation* browser_observation = nullptr; // immediate frame-only borrow
 };
 
 } // namespace elf3d::viewer

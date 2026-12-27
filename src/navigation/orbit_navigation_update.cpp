@@ -301,42 +301,23 @@ struct KeyboardMotion final {
     float forward = 0.0F;
     float view_pan = 0.0F;
     float world_vertical_pan = 0.0F;
-    bool active = false;
+    bool key_down = false;
 };
+
+[[nodiscard]] bool movement_key_down(const NavigationInput& input) noexcept
+{
+    return input.move_forward_down || input.move_backward_down || input.view_left_down ||
+           input.view_right_down || input.world_down_down || input.world_up_down;
+}
 
 [[nodiscard]] KeyboardMotion keyboard_motion(const NavigationInput& input, Extent2D extent) noexcept
 {
-    const bool navigation_active = input.region_focused && (input.orbit_down || input.zoom_down);
-    const float forward = navigation_active ? keyboard_forward_delta(input) : 0.0F;
-    const KeyboardPanDelta pan =
-        navigation_active ? keyboard_pan_delta_pixels(input, extent) : KeyboardPanDelta{};
-    const Float2 view_pan = sanitized_delta({pan.view_horizontal_pixels, 0.0F});
-    const float vertical = std::clamp(pan.world_vertical_pixels, -maximum_pointer_delta_pixels,
-                                      maximum_pointer_delta_pixels);
-    return KeyboardMotion{forward, view_pan.x, vertical,
-                          forward != 0.0F || view_pan.x != 0.0F || vertical != 0.0F};
-}
-
-[[nodiscard]] bool
-left_keyboard_navigation_started(const interaction::ViewportInteractionFrame& frame,
-                                 const NavigationInput& input,
-                                 bool keyboard_translation_active) noexcept
-{
-    return frame.left_pressed && !frame.drag_active && keyboard_translation_active &&
-           !input.pan_modifier_down && !input.zoom_modifier_down;
-}
-
-[[nodiscard]] bool
-orbit_navigation_started(const interaction::ViewportInteractionFrame& frame) noexcept
-{
-    return frame.drag_started && frame.mode == interaction::InteractionMode::orbit;
-}
-
-[[nodiscard]] bool
-orbit_navigation_ended(const interaction::ViewportInteractionFrame& frame) noexcept
-{
-    return frame.drag_ended || !frame.drag_active ||
-           frame.mode != interaction::InteractionMode::orbit;
+    if (!input.region_focused || !movement_key_down(input))
+        return {};
+    const KeyboardPanDelta pan = keyboard_pan_delta_pixels(input, extent);
+    const Float2 delta = sanitized_delta({pan.view_horizontal_pixels, pan.world_vertical_pixels});
+    // Opposite keys still request a turn at the eye even if their movement cancels.
+    return {keyboard_forward_delta(input), delta.x, delta.y, true};
 }
 
 } // namespace navigation_detail
@@ -364,45 +345,42 @@ OrbitNavigationController::make_update_frame(const NavigationUpdateRequest& requ
     UpdateFrame frame;
     frame.interaction =
         interaction_.update(interaction_input(request.input), request.click_drag_threshold_pixels);
-    if (frame.interaction.click_released) {
-        if (!keyboard_navigation_used_) {
-            frame.result.click_position_pixels = frame.interaction.click_position_pixels;
-        }
-        keyboard_navigation_used_ = false;
+    if (frame.interaction.click_released && !keyboard_navigation_used_) {
+        frame.result.click_position_pixels = frame.interaction.click_position_pixels;
     }
     frame.has_hover_wheel = request.input.pointer_hovered && request.input.wheel_delta != 0.0F;
     const KeyboardMotion keyboard = keyboard_motion(request.input, request.extent);
     frame.keyboard_forward = keyboard.forward;
     frame.keyboard_view_pan = keyboard.view_pan;
     frame.keyboard_world_vertical_pan = keyboard.world_vertical_pan;
-    update_orbit_activation(request, frame, keyboard.active);
-    if (keyboard.active) {
-        keyboard_navigation_used_ = true;
-    }
+    update_orbit_activation(request, frame, keyboard.key_down);
+    keyboard_navigation_used_ =
+        frame.interaction.pending_click && (keyboard_navigation_used_ || keyboard.key_down);
     frame.stop = !request.input.region_focused && !frame.has_hover_wheel;
     return frame;
 }
 
 void OrbitNavigationController::update_orbit_activation(const NavigationUpdateRequest& request,
                                                         UpdateFrame& frame,
-                                                        bool keyboard_translation_active) noexcept
+                                                        bool movement_down) noexcept
 {
-    const bool left_started = left_keyboard_navigation_started(frame.interaction, request.input,
-                                                               keyboard_translation_active);
-    const bool orbit_started = orbit_navigation_started(frame.interaction);
-    if (left_started || orbit_started) {
+    const bool orbiting = frame.interaction.mode == interaction::InteractionMode::orbit;
+    if (movement_down) {
+        // Movement follows the view, even after an off-axis pick or during an existing orbit.
         screen_anchor_.reset();
+        eye_orbit_active_ = orbiting;
+        return;
     }
-    if (orbit_started && request.input.eye_orbit_modifier_down) {
-        eye_orbit_active_ = true;
-    } else if (orbit_started) {
+    if (!orbiting) {
         eye_orbit_active_ = false;
-        frame.result.orbit_start_position_pixels = request.input.pointer_position_pixels;
-    } else if (left_started) {
-        frame.result.orbit_start_position_pixels = request.input.pointer_position_pixels;
+        return;
     }
-    if (orbit_navigation_ended(frame.interaction)) {
-        eye_orbit_active_ = false;
+    if (frame.interaction.drag_started) {
+        screen_anchor_.reset();
+        // Keep the eye as the pivot until the drag ends, just like Space.
+        eye_orbit_active_ = request.input.eye_orbit_modifier_down || keyboard_navigation_used_;
+        if (!eye_orbit_active_)
+            frame.result.orbit_start_position_pixels = request.input.pointer_position_pixels;
     }
 }
 
@@ -453,6 +431,10 @@ Result<void> OrbitNavigationController::apply_pointer_orbit(scene::Storage& scen
                                                             UpdateFrame& frame)
 {
     if (eye_orbit_active_) {
+        // Move along the heading halfway through the frame's turn so the path is
+        // stable across frame rates, including when yaw wraps around.
+        apply_orbit_delta({frame.pointer_delta.x * 0.5F, frame.pointer_delta.y * 0.5F}, settings_,
+                          frame.keyboard_yaw, frame.keyboard_pitch);
         return apply_eye_orbit(scene, request.camera, frame.pointer_delta, frame.visible_bounds);
     }
     if (screen_anchor_.has_value()) {
@@ -509,6 +491,8 @@ Result<void> OrbitNavigationController::apply_pointer_zoom(scene::Storage& scene
 Result<void> OrbitNavigationController::apply_pointer_navigation(
     scene::Storage& scene, const NavigationUpdateRequest& request, UpdateFrame& frame)
 {
+    frame.keyboard_yaw = yaw_radians_;
+    frame.keyboard_pitch = pitch_radians_;
     if (frame.interaction.drag_active &&
         frame.interaction.mode == interaction::InteractionMode::pan) {
         screen_anchor_.reset();
@@ -551,10 +535,18 @@ Result<void> OrbitNavigationController::apply_keyboard_forward(
                      "Viewport frame time produced an invalid movement multiplier"};
     }
 
+    const float previous_distance = distance_;
     const Result<bool> changed =
         apply_dolly(scene, request.camera, multiplier, frame.visible_bounds);
     if (!changed) {
         return changed.error();
+    }
+    if (eye_orbit_active_) {
+        // Dolly already moves along the final heading. Keep only the midpoint step.
+        const auto middle = direction_from_angles(frame.keyboard_yaw, frame.keyboard_pitch);
+        const auto end = direction_from_angles(yaw_radians_, pitch_radians_);
+        pivot_ = math::add(pivot_,
+                           math::scale(math::subtract(middle, end), previous_distance - distance_));
     }
     frame.changed = frame.changed || changed.value();
     return {};
@@ -564,17 +556,13 @@ Result<void> OrbitNavigationController::apply_keyboard_pan(scene::Storage& scene
                                                            const NavigationUpdateRequest& request,
                                                            UpdateFrame& frame)
 {
-    if (frame.keyboard_view_pan != 0.0F || frame.keyboard_world_vertical_pan != 0.0F) {
-        screen_anchor_.reset();
-    }
-
     const BoundsInfo bounds = bounds_info(frame.visible_bounds);
     const PanScaleRequest scale{request.camera, request.extent, settings_, distance_,
                                 local_motion_reference_distance(distance_, bounds)};
     if (frame.keyboard_view_pan != 0.0F) {
         const Result<PanOffset> offset =
             pan_offset(scene, {frame.keyboard_view_pan, 0.0F},
-                       PanRequest{scale, yaw_radians_, pitch_radians_, 1.0F});
+                       PanRequest{scale, frame.keyboard_yaw, frame.keyboard_pitch, 1.0F});
         if (!offset) {
             return offset.error();
         }
@@ -619,7 +607,6 @@ OrbitNavigationController::update(scene::Storage& scene, const NavigationUpdateR
     }
     UpdateFrame frame = make_update_frame(request);
     if (frame.stop) {
-        keyboard_navigation_used_ = false;
         return frame.result;
     }
 

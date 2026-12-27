@@ -376,6 +376,57 @@ center_pixel(Fixture& f, std::span<const std::uint8_t> pixels, float center)
         return failure("Public graphics preparation changed canonical source storage");
     return {};
 }
+[[nodiscard]] Result<void> verify_entity_selection_identity(Fixture& f)
+{
+    const std::array roots{f.entities[1], f.entities[0], f.entities[1]};
+    if (!f.first->set_selected_entities(*f.scene, roots) || f.first->selected_entity_count() != 2 ||
+        f.first->selected_entity_at(0).value() != f.entities[1] || f.first->selected_entity_at(2) ||
+        f.second->has_selection())
+        return failure("Public entity selection lost its root identities or viewport scope");
+    const auto accepted = f.first->selection_snapshot();
+    const std::array invalid{f.entities[0], EntityId{}};
+    if (f.first->set_selected_entities(*f.scene, invalid) ||
+        f.first->selection_snapshot() != accepted ||
+        !f.first->set_selected_entities(*f.scene, roots) ||
+        f.first->selection_snapshot() != accepted)
+        return failure("Entity selection rejected valid duplicates or committed invalid input");
+    return {};
+}
+
+[[nodiscard]] Result<void> verify_entity_selection_pixels(Fixture& f)
+{
+    ViewportRenderOptions options;
+    options.shading_mode = RenderShadingMode::unlit;
+    options.entity_selection_highlight = SelectionHighlight{{1, 0, 0, 1}, 1};
+    if (!f.first->render(*f.scene, f.camera, options))
+        return failure("Cannot render entity-set selection feedback");
+    std::vector<std::uint8_t> pixels(96 * 96 * 4);
+    if (!f.first->read_color_pixels(pixels))
+        return failure("Cannot capture entity-set selection feedback");
+    for (const float center : {-2.0F, 2.0F, 6.0F, 10.0F}) {
+        const auto pixel = center_pixel(f, pixels, center);
+        if (!pixel || pixel.value()[0] < 150 || pixel.value()[1] > 30)
+            return failure("Entity-set feedback missed a selected instance or primitive");
+    }
+    return {};
+}
+
+[[nodiscard]] Result<void> verify_entity_selection(Fixture& f)
+{
+    if (const auto identity = verify_entity_selection_identity(f); !identity)
+        return identity.error();
+    if (const auto pixels = verify_entity_selection_pixels(f); !pixels)
+        return pixels.error();
+    const std::array instance{PrimitiveInstance{f.entities[0], f.primitives[0]}};
+    if (!f.first->set_selected_primitives(*f.scene, instance) || f.first->selected_entity_count() ||
+        !f.first->set_selected_entities(*f.scene, f.entities) ||
+        f.first->selected_primitive_count())
+        return failure("Entity and primitive selection domains were not exclusive");
+    if (!f.first->set_selected_entities(*f.scene, {}) || f.first->has_selection())
+        return failure("Empty entity selection did not clear the accepted roots");
+    return {};
+}
+
 [[nodiscard]] Result<void> verify_prepared_masks(Fixture& f)
 {
     const auto document = *f.scene->document();
@@ -390,6 +441,8 @@ center_pixel(Fixture& f, std::span<const std::uint8_t> pixels, float center)
     if (const auto checked = primitive_selection(f); !checked)
         return checked.error();
     if (const auto checked = clear_primitive_selection(f); !checked)
+        return checked.error();
+    if (const auto checked = verify_entity_selection(f); !checked)
         return checked.error();
     if (!source.matches_document(*f.scene->document()) ||
         f.scene->document()->primitive_at(0).value().data.positions.data() != positions.data())
@@ -493,6 +546,44 @@ center_pixel(Fixture& f, std::span<const std::uint8_t> pixels, float center)
         scene.local_matrix(camera.value()).value().elements != before.elements)
         return failure("Foreign entity framing changed the procedural camera");
     return {};
+}
+[[nodiscard]] Result<void> verify_runtime_selection_pixels(Fixture& f)
+{
+    ViewportRenderOptions options;
+    options.shading_mode = RenderShadingMode::unlit;
+    options.entity_selection_highlight = SelectionHighlight{{1, 0, 0, 1}, 1};
+    if (!f.first->render(*f.scene, f.camera, options))
+        return failure("Runtime-only root selection failed to render");
+    std::vector<std::uint8_t> pixels(96 * 96 * 4);
+    if (!f.first->read_color_pixels(pixels))
+        return failure("Runtime-only selection capture failed");
+    for (const float center : {4.0F, 8.0F}) {
+        const auto pixel = center_pixel(f, pixels, center);
+        if (!pixel || pixel.value()[0] < 150 || pixel.value()[1] > 30)
+            return failure("Runtime-only selection missed a selected root's descendant");
+    }
+    return {};
+}
+[[nodiscard]] Result<void> verify_runtime_selection(Engine& engine)
+{
+    Fixture f;
+    f.scene = engine.create_scene().value();
+    for (auto& root : f.entities) {
+        const auto branch = procedural_branch(*f.scene);
+        if (!branch)
+            return branch.error();
+        root = branch.value();
+    }
+    if (!f.scene->set_local_transform(f.entities[1], {{4, 0, 0}, {}, {1, 1, 1}}))
+        return failure("Runtime-only selection transform failed");
+    f.camera = f.scene->create_perspective_camera_entity({}).value();
+    f.first = engine.create_viewport({96, 96}).value();
+    if (!f.first->fit_to_entities(*f.scene, f.camera, f.entities) ||
+        !f.first->set_selected_entities(*f.scene, f.entities))
+        return failure("Runtime-only root selection required a canonical Document");
+    if (const auto prepared = finish_graphics_preparation(engine, f); !prepared)
+        return prepared.error();
+    return verify_runtime_selection_pixels(f);
 }
 [[nodiscard]] bool retired_storage_empty(const GraphicsRetirementStatus& status) noexcept
 {
@@ -621,6 +712,8 @@ center_pixel(Fixture& f, std::span<const std::uint8_t> pixels, float center)
 }
 [[nodiscard]] Result<void> run(Engine& engine)
 {
+    if (const auto checked = verify_runtime_selection(engine); !checked)
+        return checked.error();
     if (const auto checked = verify_culling(engine); !checked)
         return checked.error();
     auto made = make_fixture(engine);

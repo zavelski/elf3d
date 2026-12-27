@@ -24,44 +24,9 @@ void run_action(BrowserPanelContext& context, const BrowserRow& row, BrowserReso
 }
 void visibility_mark(BrowserResourceVisibility state)
 {
-    const auto minimum = ImGui::GetItemRectMin();
-    const auto maximum = ImGui::GetItemRectMax();
-    const ImVec2 a{minimum.x + 5, minimum.y + 5}, b{maximum.x - 5, maximum.y - 5};
-    auto* draw = ImGui::GetWindowDrawList();
-    const auto color = ImGui::GetColorU32(ImGuiCol_Text);
-    draw->AddRect(a, b, color);
-    if (state.effective == BrowserVisibility::mixed || state.local == BrowserVisibility::mixed)
-        draw->AddRectFilled(a, {(a.x + b.x) / 2, b.y}, color);
-    else if (state.effective == BrowserVisibility::visible)
-        draw->AddRectFilled(a, b, color);
-    else if (state.local == BrowserVisibility::visible)
-        draw->AddLine(a, b, color);
+    draw_browser_eye(state.local, state.effective);
 }
 } // namespace
-void draw_resource_context(BrowserPanelContext& context, const BrowserRow& row)
-{
-    if (!is_resource(row))
-        return;
-    ImGui::Separator();
-    ImGui::TextDisabled("Actions apply to the clicked resource.");
-    const bool available =
-        has_instances(context.frame.hierarchy.browser, row) &&
-        viewer_command_enabled(ResourceActionCommand{*row.key, BrowserResourceAction::frame},
-                               context.commands.capabilities());
-    ImGui::BeginDisabled(!available);
-    if (ImGui::MenuItem("Frame All Instances"))
-        run_action(context, row, BrowserResourceAction::frame);
-    if (ImGui::MenuItem("Hide All Instances in Current View"))
-        run_action(context, row, BrowserResourceAction::hide);
-    if (ImGui::MenuItem("Show All Instances in Current View"))
-        run_action(context, row, BrowserResourceAction::show);
-    if (ImGui::MenuItem("Isolate All Instances in Current View"))
-        run_action(context, row, BrowserResourceAction::isolate);
-    ImGui::EndDisabled();
-    if (!available)
-        ImGui::TextDisabled("No active scene instances.");
-    ImGui::TextDisabled("Framing respects visibility and clipping.");
-}
 void draw_resource_visibility(BrowserPanelContext& context, const BrowserRow& row,
                               std::size_t row_index)
 {
@@ -69,7 +34,6 @@ void draw_resource_visibility(BrowserPanelContext& context, const BrowserRow& ro
         return;
     const auto state = browser_resource_visibility(
         context.frame.hierarchy.browser, *context.scene.scene, context.viewport, row_index);
-    ImGui::SameLine();
     const bool available =
         state.local != BrowserVisibility::unavailable &&
         viewer_command_enabled(ResourceActionCommand{*row.key, BrowserResourceAction::hide},
@@ -83,8 +47,8 @@ void draw_resource_visibility(BrowserPanelContext& context, const BrowserRow& ro
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip(
-            "Changes this resource's active instances in the current view.\n"
-            "Half-filled: mixed. Diagonal: excluded by object visibility or isolation.\n"
+            "All Active Instances of this resource, in the current view.\n"
+            "Half pupil: mixed. Hollow pupil: excluded by object visibility or isolation.\n"
             "Unused and inactive resources have no spatial instance.");
 }
 } // namespace elf3d::viewer

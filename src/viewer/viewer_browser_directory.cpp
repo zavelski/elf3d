@@ -38,11 +38,12 @@ namespace {
     return text.str();
 }
 
-void append_entry(FileBrowserListing& listing, const std::filesystem::directory_entry& entry)
+void append_entry(FileBrowserListing& listing, const std::filesystem::directory_entry& entry,
+                  FileDialogAction action)
 {
     std::error_code error;
     const bool directory = entry.is_directory(error);
-    if (error || (!directory && !supported_model_path(entry.path()))) {
+    if (error || (!directory && !supported_model_path(entry.path(), action))) {
         return;
     }
     OpenBrowserEntry value;
@@ -60,9 +61,10 @@ void append_entry(FileBrowserListing& listing, const std::filesystem::directory_
 } // namespace
 
 Result<FileBrowserDirectoryRead>
-FileBrowserDirectoryRead::begin(const std::filesystem::path& directory)
+FileBrowserDirectoryRead::begin(const std::filesystem::path& directory, FileDialogAction action)
 {
     FileBrowserDirectoryRead reader;
+    reader.action_ = action;
     std::error_code error;
     reader.iterator_ = std::filesystem::directory_iterator{directory, error};
     if (error) {
@@ -80,7 +82,7 @@ Result<void> FileBrowserDirectoryRead::advance(std::size_t maximum_entries)
     }
     const std::filesystem::directory_iterator end;
     for (std::size_t count = 0; count < maximum_entries && iterator_ != end; ++count) {
-        append_entry(listing_, *iterator_);
+        append_entry(listing_, *iterator_, action_);
         std::error_code error;
         iterator_.increment(error);
         if (error) {

@@ -14,16 +14,16 @@ namespace {
            std::abs(first.z - second.z) < 0.0001F;
 }
 
-[[nodiscard]] elf3d::Float3 transform_point(elf3d::Float4x4 matrix, elf3d::Float3 point)
+[[nodiscard]] elf3d::Float3 transform_point(elf3d::Double4x4 matrix, elf3d::Float3 point)
 {
     const auto& m = matrix.elements;
-    return {m[0] * point.x + m[4] * point.y + m[8] * point.z + m[12],
-            m[1] * point.x + m[5] * point.y + m[9] * point.z + m[13],
-            m[2] * point.x + m[6] * point.y + m[10] * point.z + m[14]};
+    return {static_cast<float>(m[0] * point.x + m[4] * point.y + m[8] * point.z + m[12]),
+            static_cast<float>(m[1] * point.x + m[5] * point.y + m[9] * point.z + m[13]),
+            static_cast<float>(m[2] * point.x + m[6] * point.y + m[10] * point.z + m[14])};
 }
 
-[[nodiscard]] elf3d::Bounds3 world_bounds(const elf3d::Document& document, elf3d::Float4x4 root,
-                                          elf3d::Float4x4 child)
+[[nodiscard]] elf3d::Bounds3 world_bounds(const elf3d::Document& document, elf3d::Double4x4 root,
+                                          elf3d::Double4x4 child)
 {
     const auto positions = document.primitive_at(0).value().data.positions;
     const auto first = transform_point(root, transform_point(child, positions.front()));
@@ -38,25 +38,32 @@ namespace {
     return bounds;
 }
 
-[[nodiscard]] bool expected_root(elf3d::Float4x4 root)
+[[nodiscard]] bool near_column(std::array<double, 3> values, std::array<double, 3> expected)
 {
-    const auto& m = root.elements;
-    return near({m[12], m[13], m[14]}, {1, 21, 30}) && near({m[0], m[1], m[2]}, {-2, 0, 0}) &&
-           near({m[4], m[5], m[6]}, {0, -2, 0});
+    return std::abs(values[0] - expected[0]) < 1e-12 && std::abs(values[1] - expected[1]) < 1e-12 &&
+           std::abs(values[2] - expected[2]) < 1e-12;
 }
 
-[[nodiscard]] bool expected_nodes(const elf3d::Document& document, elf3d::Float4x4 root,
-                                  elf3d::Float4x4 child_before, elf3d::DocumentSceneId first)
+[[nodiscard]] bool expected_root(elf3d::Double4x4 root)
+{
+    const auto& m = root.elements;
+    return near_column({m[12], m[13], m[14]}, {1, 21, 30}) &&
+           near_column({m[0], m[1], m[2]}, {-2, 0, 0}) &&
+           near_column({m[4], m[5], m[6]}, {0, -2, 0});
+}
+
+[[nodiscard]] bool expected_nodes(const elf3d::Document& document, elf3d::Double4x4 root,
+                                  elf3d::Double4x4 child_before, elf3d::DocumentSceneId first)
 {
     const auto camera = document.node_at(3).value().local_matrix;
     return expected_root(root) && near(transform_point(camera, {}), {21, 11, 0}) &&
-           near({camera.elements[0], camera.elements[1], camera.elements[2]}, {0, 1, 0}) &&
+           near_column({camera.elements[0], camera.elements[1], camera.elements[2]}, {0, 1, 0}) &&
            document.node_at(1).value().local_matrix == child_before &&
            document.default_scene() == first;
 }
 
-[[nodiscard]] bool expected_world_geometry(const elf3d::Document& document, elf3d::Float4x4 root,
-                                           elf3d::Float4x4 child)
+[[nodiscard]] bool expected_world_geometry(const elf3d::Document& document, elf3d::Double4x4 root,
+                                           elf3d::Double4x4 child)
 {
     // All instances together have world bounds [0,0,0] .. [10,32,30], center (5,16,15).
     return near(transform_point(root, transform_point(child, {})), {-9, 21, 30}) &&
@@ -94,21 +101,23 @@ int axis_rotation_test()
 {
     struct Case {
         elf3d::Float3 degrees;
-        elf3d::Float3 root_position;
-        elf3d::Float3 first_column;
+        std::array<double, 3> root_position;
+        std::array<double, 3> first_column;
     };
     const std::array cases{
         Case{{90, 0, 0}, {10, 1, 19}, {0, 0, 2}}, Case{{0, 90, 0}, {20, 20, 10}, {0, 2, 0}},
         Case{{0, 0, -90}, {9, 11, 30}, {2, 0, 0}}, Case{{90, 90, 0}, {9, 1, 10}, {2, 0, 0}},
-        Case{{0, 0, 22.5F}, {8.0886639F, 21.6089353F, 30}, {-0.7653669F, 1.8477591F, 0}}};
+        Case{{0, 0, 22.5F},
+             {8.088663933096075, 21.608935291870598, 30},
+             {-0.7653668647301796, 1.8477590650225735, 0}}};
     for (const auto& sample : cases) {
         auto fixture = make_fixture();
         if (!fixture || !elf3d::cmd::rotate_document(fixture.value(), sample.degrees)) {
             return 7;
         }
         const auto m = fixture.value().node_at(0).value().local_matrix.elements;
-        if (!near({m[12], m[13], m[14]}, sample.root_position) ||
-            !near({m[0], m[1], m[2]}, sample.first_column)) {
+        if (!near_column({m[12], m[13], m[14]}, sample.root_position) ||
+            !near_column({m[0], m[1], m[2]}, sample.first_column)) {
             return 8;
         }
     }
@@ -121,7 +130,7 @@ int camera_center_test()
     if (!fixture) {
         return 9;
     }
-    elf3d::Float4x4 camera;
+    elf3d::Double4x4 camera;
     camera.elements[12] = 1000;
     const auto id = fixture.value().node_at(3).value().id;
     if (!fixture.value().set_node_matrix(id, camera) ||
@@ -144,9 +153,9 @@ int invalid_rotation_test(elf3d::Document& document)
         elf3d::cmd::rotate_document(document, {std::numeric_limits<float>::infinity(), 0, 0})) {
         return 10;
     }
-    elf3d::Float4x4 huge;
-    huge.elements[12] = std::numeric_limits<float>::max();
-    huge.elements[13] = std::numeric_limits<float>::max();
+    elf3d::Double4x4 huge;
+    huge.elements[12] = std::numeric_limits<double>::max();
+    huge.elements[13] = std::numeric_limits<double>::max();
     const auto id = document.node_at(3).value().id;
     if (!document.set_node_matrix(id, huge)) {
         return 11;

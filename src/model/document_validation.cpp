@@ -229,10 +229,11 @@ class DocumentValidation final {
             const ModelImageDescription description{image_record.width,
                                                     image_record.height,
                                                     image_record.format,
-                                                    image_record.payload.pixels(),
+                                                    image_record.pixels.bytes(),
                                                     image_record.source_mime_type,
-                                                    image_record.payload.source_bytes()};
-            const Result<void> image_result = validate_image_description(description);
+                                                    image_record.source.bytes()};
+            const Result<void> image_result =
+                validate_image_description(description, image_record.deferred());
             if (!image_result) {
                 add_error(report, DocumentDiagnosticCode::invalid_asset,
                           image_result.error().message());

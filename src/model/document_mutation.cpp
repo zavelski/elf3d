@@ -123,8 +123,8 @@ Result<ImageId> Document::create_image(const ModelImageDescription& description)
         record.width = description.width;
         record.height = description.height;
         record.format = description.format;
-        record.payload =
-            model::detail::ImagePayload::copy(description.pixels, description.source_bytes);
+        record.pixels = model::detail::ImagePayload::copy(description.pixels);
+        record.source = model::detail::ImagePayload::copy(description.source_bytes);
         record.source_mime_type = description.source_mime_type;
         storage_->images.push_back(std::move(record));
         storage_->note_mutation();
@@ -153,8 +153,8 @@ Result<void> Document::replace_image(ImageId id, const ModelImageDescription& de
                          "Encoded-only EXR cannot replace a material texture image"};
         }
         // The input may borrow this very image. Copy before releasing its block.
-        auto payload =
-            model::detail::ImagePayload::copy(description.pixels, description.source_bytes);
+        auto pixels = model::detail::ImagePayload::copy(description.pixels);
+        auto source = model::detail::ImagePayload::copy(description.source_bytes);
         const auto index =
             static_cast<std::size_t>(model::detail::DocumentHandleAccess::value(id) - 1U);
         auto& record = storage_->images[index];
@@ -162,7 +162,9 @@ Result<void> Document::replace_image(ImageId id, const ModelImageDescription& de
         record.height = description.height;
         record.format = description.format;
         record.source_mime_type = description.source_mime_type;
-        record.payload = std::move(payload);
+        record.pixels = std::move(pixels);
+        record.source = std::move(source);
+        record.decoded_opaque.reset();
         storage_->note_mutation();
         return {};
     });
@@ -427,7 +429,7 @@ Result<void> Document::clear_node_mesh(NodeId node_id) noexcept
     return {};
 }
 
-Result<void> Document::set_node_matrix(NodeId node_id, const Float4x4& matrix) noexcept
+Result<void> Document::set_node_matrix(NodeId node_id, const Double4x4& matrix) noexcept
 {
     if (storage_ == nullptr) {
         return Error{ErrorCode::invalid_node_id, "The document is empty"};
@@ -549,9 +551,18 @@ Result<void> Document::replace_primitive(PrimitiveId primitive_id, PrimitiveData
 } // namespace elf3d
 
 namespace elf3d::model::detail {
+Result<ImageView> DocumentBuilder::image(ImageId id) const noexcept
+{
+    return document_.view().image(id);
+}
+Result<ImageId> DocumentBuilder::create_image_snapshot(ImageId source)
+{
+    return document_.create_image_snapshot(document_.view(), source);
+}
 Result<ImageId> DocumentBuilder::create_image_owned(ModelImageDescription description,
                                                     std::vector<std::byte>&& pixels,
-                                                    std::vector<std::byte>&& source)
+                                                    std::vector<std::byte>&& source,
+                                                    std::optional<bool> decoded_opaque)
 {
     description.pixels = pixels;
     description.source_bytes = source;
@@ -566,7 +577,11 @@ Result<ImageId> DocumentBuilder::create_image_owned(ModelImageDescription descri
     record.height = description.height;
     record.format = description.format;
     record.source_mime_type = description.source_mime_type;
-    record.payload = ImagePayload::adopt(std::move(pixels), std::move(source));
+    record.pixels = ImagePayload::adopt(std::move(pixels));
+    record.source = ImagePayload::adopt(std::move(source));
+    if (description.source_mime_type == ModelImageMimeType::png ||
+        description.source_mime_type == ModelImageMimeType::jpeg)
+        record.decoded_opaque = decoded_opaque;
     storage.images.push_back(std::move(record));
     storage.note_mutation();
     return id;

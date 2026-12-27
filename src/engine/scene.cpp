@@ -108,6 +108,12 @@ std::optional<DocumentView> Scene::document() const noexcept
     return impl_->storage.document();
 }
 
+void Scene::release_decoded_image_pixels() noexcept
+{
+    if (impl_)
+        impl_->storage.release_decoded_image_pixels();
+}
+
 Result<Document> Scene::take_document() noexcept
 {
     if (impl_ == nullptr || !impl_->storage.has_document()) {
@@ -198,6 +204,11 @@ Result<Transform> Scene::local_transform(EntityId entity) const noexcept
 
 Result<void> Scene::set_local_matrix(EntityId entity, const Float4x4& matrix) noexcept
 {
+    return set_precise_local_matrix(entity, matrix);
+}
+
+Result<void> Scene::set_precise_local_matrix(EntityId entity, const Double4x4& matrix) noexcept
+{
     return detail::fatal_exception_boundary([&]() -> Result<void> {
         return impl_ != nullptr
                    ? impl_->storage.set_local_matrix(entity, matrix)
@@ -211,6 +222,22 @@ Result<Float4x4> Scene::local_matrix(EntityId entity) const noexcept
         return Error{ErrorCode::invalid_entity, "The scene is empty"};
     }
     return impl_->storage.local_matrix(entity);
+}
+
+Result<Double4x4> Scene::precise_local_matrix(EntityId entity) const noexcept
+{
+    if (!impl_)
+        return Error{ErrorCode::invalid_entity, "The scene is empty"};
+    return impl_->storage.precise_local_matrix(entity);
+}
+
+Result<Double4x4> Scene::precise_world_matrix(EntityId entity) const noexcept
+{
+    return detail::fatal_exception_boundary([&]() -> Result<Double4x4> {
+        if (!impl_)
+            return Error{ErrorCode::invalid_entity, "The scene is empty"};
+        return impl_->storage.precise_world_matrix(entity);
+    });
 }
 
 Result<void> Scene::set_entity_name(EntityId entity, std::string_view name) noexcept

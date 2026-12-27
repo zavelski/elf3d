@@ -76,6 +76,10 @@ class FakeRenderTarget final : public elf3d::graphics::RenderTarget {
         ++snapshot_copies;
         return {};
     }
+    [[nodiscard]] std::uint64_t ambient_occlusion_bytes() const noexcept override
+    {
+        return 0;
+    }
     [[nodiscard]] std::uint64_t transmission_scene_bytes() const noexcept override
     {
         if (!snapshot_prepared)
@@ -265,6 +269,8 @@ struct FakeDeviceState {
     std::vector<elf3d::graphics::PickingDrawDescription> picking_draws;
     std::vector<elf3d::graphics::VertexLayout> mesh_layouts;
     std::vector<std::size_t> mesh_uploaded_bytes;
+    std::vector<elf3d::ShaderPipelineKind> pipeline_families;
+    std::vector<bool> geometry_stages;
     std::string vertex_shader_source;
     std::string fragment_shader_source;
 };
@@ -428,6 +434,9 @@ class FakeDevice final : public elf3d::graphics::Device {
     create_graphics_pipeline(
         const elf3d::graphics::GraphicsPipelineDescription& description) noexcept override
     {
+        state_.pipeline_families.push_back(
+            description.shader_family.value_or(elf3d::ShaderPipelineKind::core));
+        state_.geometry_stages.push_back(!description.geometry_shader_source.empty());
         state_.vertex_shader_source = description.vertex_shader_source;
         state_.fragment_shader_source = description.fragment_shader_source;
         return std::unique_ptr<elf3d::graphics::GraphicsPipeline>{std::make_unique<FakePipeline>()};
@@ -492,12 +501,15 @@ class FakeDevice final : public elf3d::graphics::Device {
         state_.draws.push_back(stored_description);
         return {};
     }
-    [[nodiscard]] elf3d::Result<void> draw_indexed_batch(
-        elf3d::graphics::RenderTarget& target, elf3d::graphics::GraphicsPipeline& pipeline,
-        std::span<elf3d::graphics::StaticMesh* const> meshes,
-        std::span<const elf3d::graphics::DrawIndexedDescription> descriptions,
-        std::optional<std::size_t> capture_scene_before = std::nullopt) noexcept override
+    [[nodiscard]] elf3d::Result<void>
+    draw_indexed_batch(elf3d::graphics::RenderTarget& target,
+                       elf3d::graphics::GraphicsPipeline& pipeline,
+                       const elf3d::graphics::IndexedBatch& batch,
+                       elf3d::graphics::GraphicsPipeline* optical) noexcept override
     {
+        const auto meshes = batch.meshes;
+        const auto descriptions = batch.descriptions;
+        const auto capture_scene_before = batch.capture_scene_before;
         ++state_.indexed_batch_count;
         if (meshes.size() != descriptions.size()) {
             return elf3d::Error{elf3d::ErrorCode::invalid_argument,
@@ -514,8 +526,9 @@ class FakeDevice final : public elf3d::graphics::Device {
                                     "Fake batch item requires a mesh"};
             }
 
-            const elf3d::Result<void> result =
-                draw_indexed(target, pipeline, *meshes[index], descriptions[index]);
+            const elf3d::Result<void> result = draw_indexed(
+                target, optical && index >= batch.occlusion_count ? *optical : pipeline,
+                *meshes[index], descriptions[index]);
             if (!result) {
                 return result.error();
             }

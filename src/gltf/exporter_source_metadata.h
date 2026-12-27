@@ -25,7 +25,7 @@ struct OwnedExportNode {
     std::string name;
     std::optional<NodeId> parent;
     std::vector<NodeId> children;
-    Float4x4 matrix;
+    Double4x4 matrix;
     std::optional<MeshId> mesh;
     std::optional<PerspectiveCameraDescription> camera;
     ModelCameraPropertiesDescription camera_properties;
@@ -60,6 +60,7 @@ struct OwnedExportImage {
     PixelFormat format = PixelFormat::rgba8_unorm;
     ModelImageMimeType mime = ModelImageMimeType::none;
     std::array<std::size_t, 2> bytes{};
+    bool deferred_pixels = false;
     ModelJsonMetadata metadata;
 };
 struct OwnedExportTexture {

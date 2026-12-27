@@ -13,6 +13,7 @@ namespace elf3d::viewer {
 
 struct ViewerAssembly;
 struct ViewerPreferencesState;
+struct ViewerToolbarObservation;
 
 struct ToolbarBuildContext {
     ViewerFrameContext& state;
@@ -22,6 +23,7 @@ struct ToolbarBuildContext {
     const ViewerCapabilitySnapshot& capabilities;
     ViewerCommandDispatcher& commands;
     ViewerPreferencesState& preferences;
+    ViewerToolbarObservation* observation = nullptr;
 };
 
 void build_main_menu(const ToolbarBuildContext& build);

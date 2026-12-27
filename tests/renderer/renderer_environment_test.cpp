@@ -115,6 +115,30 @@ struct EnvironmentContext final {
            context.device.front().state().texture_upload_count == 1;
 }
 
+[[nodiscard]] bool alternate_environment_is_cached(EnvironmentContext& context)
+{
+    auto request = render_request(context.camera);
+    for (const auto preset : {elf3d::EnvironmentPreset::studio, elf3d::EnvironmentPreset::palace}) {
+        request.environment_preset = preset;
+        const auto first = context.renderer->render(context.scene, context.target, request);
+        if (!first || first.value().environment_preparations != 1)
+            return false;
+    }
+    const auto borrows = context.source.front().read_count();
+    for (const auto preset : {elf3d::EnvironmentPreset::studio, elf3d::EnvironmentPreset::palace,
+                              elf3d::EnvironmentPreset::interior}) {
+        request.environment_preset = preset;
+        const auto again = context.renderer->render(context.scene, context.target, request);
+        if (!again || again.value().environment_preparations != 0 ||
+            again.value().estimated_resident_environment_bytes !=
+                3 * elf3d::renderer::tests::studio_environment_payload_bytes)
+            return false;
+    }
+    const auto& device = context.device.front().state();
+    return context.source.front().read_count() == borrows && device.cubemap_upload_count == 6 &&
+           device.texture_upload_count == 3;
+}
+
 [[nodiscard]] int verify_valid_resource_is_lazy_and_shared()
 {
     EnvironmentContext context;
@@ -125,7 +149,10 @@ struct EnvironmentContext final {
     if (!unlit_render_defers_resource(context)) {
         return 59;
     }
-    return standard_resource_is_shared(context) ? 0 : 60;
+    if (!standard_resource_is_shared(context))
+        return 60;
+
+    return alternate_environment_is_cached(context) ? 0 : 60;
 }
 
 [[nodiscard]] bool invalid_resource_is_rejected(std::vector<std::byte> resource)
@@ -319,8 +346,13 @@ struct EnvironmentContext final {
 [[nodiscard]] bool retained_main_failure(const EnvironmentContext& context, int attempt)
 {
     const auto status = context.renderer->scene_resource_status(context.scene);
-    const auto kind =
-        attempt == 1 ? elf3d::ShaderPipelineKind::core : elf3d::ShaderPipelineKind::extended;
+    constexpr std::array kinds{
+        elf3d::ShaderPipelineKind::core,          elf3d::ShaderPipelineKind::extended,
+        elf3d::ShaderPipelineKind::inspection,    elf3d::ShaderPipelineKind::inspection_edges,
+        elf3d::ShaderPipelineKind::core_edges,    elf3d::ShaderPipelineKind::extended_edges,
+        elf3d::ShaderPipelineKind::core_ao,       elf3d::ShaderPipelineKind::extended_ao,
+        elf3d::ShaderPipelineKind::core_edges_ao, elf3d::ShaderPipelineKind::extended_edges_ao};
+    const auto kind = kinds[static_cast<std::size_t>(attempt - 1)];
     return status.environment_ready && !status.pipelines_ready &&
            observable_shader_failure(context, kind);
 }
@@ -367,11 +399,42 @@ struct EnvironmentContext final {
 }
 [[nodiscard]] bool all_auxiliary_failures_retry()
 {
-    for (const auto kind : {elf3d::ShaderPipelineKind::picking, elf3d::ShaderPipelineKind::overlay,
-                            elf3d::ShaderPipelineKind::display_resolve})
+    for (const auto kind :
+         {elf3d::ShaderPipelineKind::picking, elf3d::ShaderPipelineKind::overlay,
+          elf3d::ShaderPipelineKind::display_resolve, elf3d::ShaderPipelineKind::ambient_occlusion})
         if (!auxiliary_failure_retries(kind))
             return false;
     return true;
+}
+[[nodiscard]] bool fixed_surface_families()
+{
+    EnvironmentContext context;
+    if (!prepare_context(context, elf3d::renderer::tests::valid_studio_environment_bytes()) ||
+        !add_model(context.scene) || !prepare_explicit(context, false))
+        return false;
+    const auto& state = context.device.front().state();
+    const std::vector<elf3d::ShaderPipelineKind> expected{
+        elf3d::ShaderPipelineKind::core,          elf3d::ShaderPipelineKind::extended,
+        elf3d::ShaderPipelineKind::inspection,    elf3d::ShaderPipelineKind::inspection_edges,
+        elf3d::ShaderPipelineKind::core_edges,    elf3d::ShaderPipelineKind::extended_edges,
+        elf3d::ShaderPipelineKind::core_ao,       elf3d::ShaderPipelineKind::extended_ao,
+        elf3d::ShaderPipelineKind::core_edges_ao, elf3d::ShaderPipelineKind::extended_edges_ao};
+    if (state.pipeline_families != expected ||
+        state.geometry_stages !=
+            std::vector<bool>{false, false, false, true, true, true, false, false, true, true})
+        return false;
+    for (auto mode : {elf3d::RenderShadingMode::standard, elf3d::RenderShadingMode::textured,
+                      elf3d::RenderShadingMode::solid}) {
+        auto request = render_request(context.camera);
+        request.options.shading_mode = mode;
+        for (bool edge : {false, true}) {
+            request.options.style.wireframe.enabled = edge;
+            const auto rendered = context.renderer->render(context.scene, context.target, request);
+            if (!rendered || rendered.value().gpu_buffer_uploads)
+                return false;
+        }
+    }
+    return state.pipeline_families == expected;
 }
 [[nodiscard]] int verify_staged_resource_failures()
 {
@@ -379,8 +442,11 @@ struct EnvironmentContext final {
         return 63;
     if (!legacy_scene_cleans_shared_failure())
         return 64;
-    if (!shader_failure_retries(1) || !shader_failure_retries(2))
-        return 65;
+    for (int attempt = 1; attempt <= 10; ++attempt)
+        if (!shader_failure_retries(attempt))
+            return 65;
+    if (!fixed_surface_families())
+        return 67;
     return all_auxiliary_failures_retry() ? 0 : 66;
 }
 } // namespace

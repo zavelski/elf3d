@@ -33,6 +33,29 @@ struct ParseLimits {
     std::size_t bytes = maximum_json_bytes;
     std::size_t values = maximum_json_values;
 };
+// A complete glTF includes all geometry and accessor records. Retained
+// metadata uses the smaller default budget.
+inline constexpr std::size_t file_multiplier = sizeof(void*) == 8 ? 4 : 1;
+inline constexpr ParseLimits file_limits{maximum_json_bytes * file_multiplier,
+                                         maximum_json_values * file_multiplier};
+// Borrow one member or array element from an already parsed glTF container.
+// In particular, skip embedded buffers without building a second file-sized DOM.
+struct SourceItem {
+    std::string key;
+    std::string_view value;
+};
+
+class SourceCursor {
+  public:
+    explicit SourceCursor(std::string_view source) noexcept;
+    [[nodiscard]] Result<std::optional<SourceItem>> next();
+
+  private:
+    std::string_view source_;
+    std::size_t position_ = 0;
+    bool object_ = false;
+};
+
 [[nodiscard]] Result<Document> parse(std::string_view source, ParseLimits limits = {});
 [[nodiscard]] Result<std::string> write(const Document& document, std::size_t root = 0U);
 [[nodiscard]] std::optional<std::size_t> member(const Document& document, std::size_t object,

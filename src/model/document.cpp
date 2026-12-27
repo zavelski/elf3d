@@ -49,10 +49,10 @@ namespace {
     return finite(value.red) && finite(value.green) && finite(value.blue) && finite(value.alpha);
 }
 
-[[nodiscard]] bool finite(const Float4x4& value) noexcept
+[[nodiscard]] bool finite(const Double4x4& value) noexcept
 {
     return std::all_of(value.elements.begin(), value.elements.end(),
-                       [](float element) noexcept { return finite(element); });
+                       [](double element) noexcept { return std::isfinite(element); });
 }
 
 [[nodiscard]] bool valid_alpha(AlphaMode mode) noexcept
@@ -518,21 +518,36 @@ Result<MaterialView> Document::material_at(std::size_t index) const noexcept
     return MaterialView{record.id, description, metadata_view(record.metadata)};
 }
 
+ImageView Document::Storage::ImageRecord::view() const noexcept
+{
+    return ImageView{id,
+                     width,
+                     height,
+                     format,
+                     pixels.bytes(),
+                     source_mime_type,
+                     source.bytes(),
+                     metadata_view(metadata),
+                     deferred() ? decoded_opaque : std::nullopt};
+}
+
+void Document::release_decoded_image_pixels() noexcept
+{
+    if (!storage_)
+        return;
+    for (auto& image : storage_->images) {
+        if (image.decoded_opaque.has_value())
+            image.pixels = {};
+    }
+}
+
 Result<ImageView> Document::image_at(std::size_t index) const noexcept
 {
     if (storage_ == nullptr || index >= storage_->images.size()) {
         return Error{ErrorCode::invalid_image_id,
                      "The document image index is outside the document"};
     }
-    const Storage::ImageRecord& record = storage_->images[index];
-    return ImageView{record.id,
-                     record.width,
-                     record.height,
-                     record.format,
-                     record.payload.pixels(),
-                     record.source_mime_type,
-                     record.payload.source_bytes(),
-                     metadata_view(record.metadata)};
+    return storage_->images[index].view();
 }
 
 Result<TextureView> Document::texture_at(std::size_t index) const noexcept
@@ -650,14 +665,7 @@ Result<ImageView> Document::image(ImageId image_id) const noexcept
     if (!record) {
         return record.error();
     }
-    return ImageView{record.value()->id,
-                     record.value()->width,
-                     record.value()->height,
-                     record.value()->format,
-                     record.value()->payload.pixels(),
-                     record.value()->source_mime_type,
-                     record.value()->payload.source_bytes(),
-                     metadata_view(record.value()->metadata)};
+    return record.value()->view();
 }
 
 Result<TextureView> Document::texture(TextureId texture_id) const noexcept

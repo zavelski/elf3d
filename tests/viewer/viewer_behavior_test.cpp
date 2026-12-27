@@ -342,8 +342,7 @@ open_request_matches(const std::optional<elf3d::viewer::SceneReplacementRequest>
     SceneHierarchyComponentState hierarchy;
     ViewerPresentationResources presentation;
     PendingFileInputState pending_files;
-    constexpr std::array<float, 4> expected_clear_color{213.0F / 255.0F, 227.0F / 255.0F,
-                                                        240.0F / 255.0F, 1.0F};
+    constexpr std::array<float, 4> expected_clear_color{1.0F, 1.0F, 1.0F, 1.0F};
     if (rendering.clear_color != expected_clear_color) {
         return 43;
     }
@@ -414,13 +413,24 @@ class TemporaryViewerState final {
 {
     using namespace elf3d::viewer;
     ViewerPreferencesState preferences;
-    preferences.storage_path = temporary.path() / "settings" / "viewer-state.ini";
+    preferences.storage_path = temporary.path() / "settings" / "viewer-settings.ini";
     remember_model_directory(preferences, first / "model.gltf");
+    if (std::filesystem::exists(preferences.storage_path)) {
+        return 39;
+    }
+    if (!request_viewer_preferences_save(preferences, {})) {
+        return 39;
+    }
     ViewerPreferencesState loaded;
     loaded.storage_path = preferences.storage_path;
     load_viewer_preferences(loaded);
     if (!same_path_key(preferences.last_model_directory, first) ||
         !same_path_key(loaded.last_model_directory, first)) {
+        return 39;
+    }
+    if (!request_viewer_preferences_reset(preferences) ||
+        std::filesystem::exists(preferences.storage_path) ||
+        !preferences.last_model_directory.empty()) {
         return 39;
     }
     return 0;

@@ -6,6 +6,7 @@
 #include <glad/gl.h>
 
 #include "device_internal.hpp"
+#include "device_occlusion.h"
 
 #include <algorithm>
 #include <array>
@@ -47,9 +48,12 @@ struct EnvironmentDrawResources final {
     GLuint brdf_lut = 0;
 };
 
+enum class IndexedBlendMode { opaque, source_over, transmission };
+
 struct IndexedBatchStateCache {
-    bool blending_valid{false};
-    bool blending{false};
+    std::optional<IndexedBlendMode> blend_mode;
+    bool depth_mode_valid{false};
+    bool hidden_depth{false};
     bool culling_valid{false};
     bool culling{false};
     bool front_face_valid{false};
@@ -118,7 +122,6 @@ void configure_indexed_pass_state(const IndexedDrawResources& resources) noexcep
                static_cast<GLsizei>(resources.target.extent.height));
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_FRAMEBUFFER_SRGB);
-    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
     glDisable(GL_STENCIL_TEST);
     glDisable(GL_DEPTH_CLAMP);
@@ -126,7 +129,6 @@ void configure_indexed_pass_state(const IndexedDrawResources& resources) noexcep
     glDisable(GL_PRIMITIVE_RESTART);
     glDisable(GL_RASTERIZER_DISCARD);
     glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LESS);
     glDepthRange(0.0, 1.0);
     glCullFace(GL_BACK);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
@@ -142,6 +144,7 @@ void upload_indexed_frame_uniforms(const PipelineView& pipeline,
     glUniformMatrix4fv(uniforms.projection, 1, GL_FALSE, description.projection_matrix.data());
     glUniform3f(uniforms.camera_world_position, description.camera_world_position.x,
                 description.camera_world_position.y, description.camera_world_position.z);
+    glUniform1f(uniforms.camera_near_plane, description.camera_near_plane);
     glUniform3f(uniforms.light_direction, description.light_direction.x,
                 description.light_direction.y, description.light_direction.z);
     glUniform4f(uniforms.light_color, description.light_color.red, description.light_color.green,
@@ -176,10 +179,23 @@ void upload_base_material_uniforms(const UniformLocations& uniforms,
                     description.emissive_factor.y, description.emissive_factor.z);
 }
 
+[[nodiscard]] GLint lightmap_mode(const graphics::DrawIndexedDescription& description) noexcept
+{
+    if (!description.lightmap_intensity)
+        return 0;
+    if (description.lightmap_mode == LightmapMode::baked_pbr)
+        return 3;
+    return description.lightmap_mode == LightmapMode::lightmap_only ? 2 : 1;
+}
+
 void upload_surface_material_uniforms(const UniformLocations& uniforms,
                                       const graphics::DrawIndexedDescription& description,
                                       const graphics::DrawIndexedDescription* previous) noexcept
 {
+    if (!previous || lightmap_mode(*previous) != lightmap_mode(description))
+        glUniform1i(uniforms.lightmap_mode, lightmap_mode(description));
+    if (!previous || previous->lightmap_intensity != description.lightmap_intensity)
+        glUniform1f(uniforms.lightmap_intensity, description.lightmap_intensity.value_or(0.0F));
     if (!previous || previous->occlusion_strength != description.occlusion_strength)
         glUniform1f(uniforms.occlusion_strength, description.occlusion_strength);
     if (!previous || previous->normal_scale != description.normal_scale)
@@ -241,6 +257,55 @@ void upload_coverage_material_uniforms(const UniformLocations& uniforms,
     if (!previous || previous->unlit != description.unlit)
         glUniform1i(uniforms.unlit, description.unlit ? 1 : 0);
 }
+void upload_checker_uniforms(const UniformLocations& uniforms,
+                             const graphics::DrawIndexedDescription& draw) noexcept
+{
+    const auto& checker = draw.style.checker;
+    glUniform3f(uniforms.checker_options, static_cast<float>(checker.coordinates),
+                checker.frequency, checker.axes ? 1.F : 0.F);
+    glUniform1i(uniforms.texcoord_mask, static_cast<GLint>(draw.texcoord_mask));
+    glUniform4f(uniforms.checker_light, checker.light.red, checker.light.green, checker.light.blue,
+                1);
+    glUniform4f(uniforms.checker_dark, checker.dark.red, checker.dark.green, checker.dark.blue, 1);
+    glUniform4f(uniforms.checker_missing, checker.missing.red, checker.missing.green,
+                checker.missing.blue, 1);
+}
+void upload_edge_uniforms(const UniformLocations& uniforms,
+                          const graphics::DrawIndexedDescription& description) noexcept
+{
+    if (uniforms.wire_options < 0)
+        return;
+    const auto& wire = description.style.wireframe;
+    const bool overlay = wire.enabled || description.shading_mode == RenderShadingMode::wireframe;
+    glUniform2f(uniforms.wire_policy, wire.density_fading ? 1.F : 0.F, overlay ? 1.F : 0.F);
+    glUniform4f(uniforms.wire_color, wire.color.red, wire.color.green, wire.color.blue,
+                wire.color.alpha);
+    glUniform4f(uniforms.wire_options, wire.width_pixels, wire.opacity, wire.hidden_opacity,
+                description.hidden_edge_pass ? 1.F : 0.F);
+}
+void upload_inspection_uniforms(const UniformLocations& uniforms,
+                                const graphics::DrawIndexedDescription& description) noexcept
+{
+    if (uniforms.inspection_color >= 0) {
+        upload_checker_uniforms(uniforms, description);
+        const auto& orientation = description.style.orientation;
+        glUniform4f(uniforms.front_face_color, orientation.front.red, orientation.front.green,
+                    orientation.front.blue, 1);
+        glUniform4f(uniforms.back_face_color, orientation.back.red, orientation.back.green,
+                    orientation.back.blue, 1);
+        glUniform1i(uniforms.normal_view_space,
+                    description.style.normal_space == NormalSpace::view);
+        glUniform1i(uniforms.inspection_mode, static_cast<GLint>(description.shading_mode));
+        const auto material = description.style.material;
+        glUniform3f(uniforms.inspection_material, material.textures ? 1.F : 0.F,
+                    material.vertex_colors ? 1.F : 0.F, material.normal_mapping ? 1.F : 0.F);
+        const auto color = description.inspection_color;
+        glUniform4f(uniforms.inspection_color, color.red, color.green, color.blue, color.alpha);
+        glUniform1i(uniforms.face_normals,
+                    description.style.surface.normals == SurfaceNormals::face ? 1 : 0);
+    }
+}
+
 void upload_indexed_item_uniforms(const UniformLocations& uniforms,
                                   const graphics::DrawIndexedDescription& description,
                                   const IndexedDrawResources& resources,
@@ -254,6 +319,8 @@ void upload_indexed_item_uniforms(const UniformLocations& uniforms,
                 description.highlight_color.green, description.highlight_color.blue,
                 description.highlight_color.alpha);
     glUniform1f(uniforms.highlight_strength, description.highlight_strength);
+    upload_inspection_uniforms(uniforms, description);
+    upload_edge_uniforms(uniforms, description);
     upload_base_material_uniforms(uniforms, description, previous);
     upload_surface_material_uniforms(uniforms, description, previous);
     upload_specular_material_uniforms(uniforms, description, previous);
@@ -278,7 +345,7 @@ void upload_texture_mapping_uniforms(const UniformLocations& uniforms,
         texture_scales[index * 2 + 1] = mapping.transform.scale.y;
         texture_rotations[index] = mapping.transform.rotation_radians;
     }
-    const GLsizei material_count = uniforms.transmission_factor >= 0 ? 12 : 5;
+    const GLsizei material_count = uniforms.has_extension_textures >= 0 ? 12 : 5;
     glUniform1iv(uniforms.texture_texcoord_sets, material_count, texcoord_sets.data());
     glUniform2fv(uniforms.texture_offsets, material_count, texture_offsets.data());
     glUniform2fv(uniforms.texture_scales, material_count, texture_scales.data());
@@ -362,14 +429,18 @@ void set_capability(GLenum capability, bool enabled) noexcept
     }
 }
 
-void configure_indexed_blending(bool blending, IndexedBatchStateCache& cache) noexcept
+void configure_indexed_blending(IndexedBlendMode mode, IndexedBatchStateCache& cache) noexcept
 {
-    if (!cache.blending_valid || cache.blending != blending) {
-        set_capability(GL_BLEND, blending);
-        glDepthMask(blending ? GL_FALSE : GL_TRUE);
-        cache.blending_valid = true;
-        cache.blending = blending;
-    }
+    if (cache.blend_mode == mode)
+        return;
+    const bool blending = mode != IndexedBlendMode::opaque;
+    set_capability(GL_BLEND, blending);
+    glDepthMask(blending ? GL_FALSE : GL_TRUE);
+    if (mode == IndexedBlendMode::transmission)
+        glBlendFuncSeparate(GL_ONE, GL_SRC1_COLOR, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    else if (blending)
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    cache.blend_mode = mode;
 }
 
 void configure_indexed_culling(bool culling, IndexedBatchStateCache& cache) noexcept
@@ -399,12 +470,30 @@ void configure_indexed_vertex_array(GLuint vertex_array, IndexedBatchStateCache&
     }
 }
 
+void configure_indexed_depth(bool hidden, DepthRasterState depth,
+                             IndexedBatchStateCache& cache) noexcept
+{
+    if (!cache.depth_mode_valid || cache.hidden_depth != hidden) {
+        glDepthFunc(hidden != depth.reversed() ? GL_GREATER : GL_LESS);
+        cache.depth_mode_valid = true;
+        cache.hidden_depth = hidden;
+    }
+}
 void configure_indexed_item_state(const IndexedDrawResources& resources,
                                   const graphics::DrawIndexedDescription& description,
                                   IndexedBatchStateCache& cache) noexcept
 {
-    configure_indexed_blending(
-        description.optical_queue || description.alpha_mode == AlphaMode::blend, cache);
+    const bool optical_blending = resources.pipeline.uniforms.transmission_factor >= 0 &&
+                                  description.transmission_factor > 0 && !description.unlit &&
+                                  !description.hidden_edge_pass;
+    auto blend_mode = IndexedBlendMode::opaque;
+    if (optical_blending)
+        blend_mode = IndexedBlendMode::transmission;
+    else if (description.optical_queue || description.alpha_mode == AlphaMode::blend ||
+             description.hidden_edge_pass)
+        blend_mode = IndexedBlendMode::source_over;
+    configure_indexed_blending(blend_mode, cache);
+    configure_indexed_depth(description.hidden_edge_pass, resources.target.depth, cache);
     configure_indexed_culling(!description.double_sided, cache);
     configure_indexed_front_face(description.front_face_clockwise, cache);
     configure_indexed_vertex_array(resources.mesh.vertex_array, cache);
@@ -556,6 +645,7 @@ Result<void> draw_indexed(graphics::RenderTarget& target, graphics::GraphicsPipe
     }
 
     RenderStateGuard state_guard;
+    state_guard.configure_clip_space(resources.target.depth);
     configure_indexed_pass_state(resources);
     Result<EnvironmentDrawResources> environment = environment_draw_resources(description);
     if (!environment) {
@@ -564,6 +654,8 @@ Result<void> draw_indexed(graphics::RenderTarget& target, graphics::GraphicsPipe
 
     upload_indexed_frame_uniforms(resources.pipeline, description);
     upload_indexed_clipping_uniforms(resources.pipeline.uniforms, description);
+    if (environment.value().specular != 0)
+        state_guard.enable_seamless_cube_map();
     bind_environment_textures(environment.value());
     IndexedBatchStateCache cache;
     submit_indexed_draw(resources, description, cache, nullptr);
@@ -577,50 +669,95 @@ Result<void> draw_indexed(graphics::RenderTarget& target, graphics::GraphicsPipe
     return {};
 }
 
+namespace {
+[[nodiscard]] Result<void> submit_surfaces(graphics::RenderTarget& target, RenderTargetView view,
+                                           graphics::GraphicsPipeline& pipeline,
+                                           const graphics::IndexedBatch& batch)
+{
+    const auto selected = pipeline_view(pipeline);
+    if (!selected)
+        return selected.error();
+    const IndexedDrawResources resources{view, selected.value(), {}};
+    configure_indexed_pass_state(resources);
+    if (batch.occlusion_count) {
+        // A zero view depth identifies the background. Diffuse is only read at valid depths.
+        constexpr std::array<GLfloat, 4> zero{};
+        glClearBufferfv(GL_COLOR, 2, zero.data());
+    }
+    upload_indexed_frame_uniforms(selected.value(), batch.descriptions.front());
+    upload_indexed_clipping_uniforms(selected.value().uniforms, batch.descriptions.front());
+    return submit_indexed_batch_items(resources, batch.meshes, batch.descriptions, target,
+                                      batch.capture_scene_before);
+}
+
+[[nodiscard]] Result<void> submit_occluded_batch(graphics::RenderTarget& target,
+                                                 RenderTargetView view,
+                                                 graphics::GraphicsPipeline& pipeline,
+                                                 const graphics::IndexedBatch& batch,
+                                                 graphics::GraphicsPipeline* optical)
+{
+    const auto count = batch.occlusion_count;
+    if (count > batch.meshes.size() || (count < batch.meshes.size() && !optical) ||
+        (batch.capture_scene_before && *batch.capture_scene_before < count))
+        return Error{ErrorCode::invalid_argument, "Invalid SSAO surface batch split"};
+    const auto framebuffer = prepare_occlusion_target(target);
+    if (!framebuffer)
+        return framebuffer.error();
+    auto mrt = view;
+    mrt.framebuffer = framebuffer.value();
+    const auto opaque = submit_surfaces(target, mrt, pipeline,
+                                        {batch.meshes.first(count),
+                                         batch.descriptions.first(count),
+                                         {},
+                                         count,
+                                         batch.occlusion_strength});
+    if (!opaque)
+        return opaque.error();
+    const auto& projection = batch.descriptions.front().projection_matrix;
+    apply_occlusion(target, {projection[0], projection[5]}, batch.occlusion_strength);
+    if (count == batch.meshes.size())
+        return {};
+
+    auto copy = batch.capture_scene_before;
+    if (copy)
+        *copy -= count;
+    return submit_surfaces(target, view, *optical,
+                           {batch.meshes.subspan(count), batch.descriptions.subspan(count), copy});
+}
+} // namespace
+
 Result<void> draw_indexed_batch(graphics::RenderTarget& target,
                                 graphics::GraphicsPipeline& pipeline,
-                                std::span<graphics::StaticMesh* const> meshes,
-                                std::span<const graphics::DrawIndexedDescription> descriptions,
-                                std::optional<std::size_t> capture_scene_before) noexcept
+                                const graphics::IndexedBatch& batch,
+                                graphics::GraphicsPipeline* optical) noexcept
 {
-    Result<RenderTargetView> target_result = render_target_view(target);
-    if (!target_result) {
-        return target_result.error();
-    }
-
-    Result<PipelineView> pipeline_result = pipeline_view(pipeline);
-    if (!pipeline_result) {
-        return pipeline_result.error();
-    }
-    const auto validation =
-        validate_batch_counts(meshes.size(), descriptions.size(), capture_scene_before);
+    const auto view = render_target_view(target);
+    if (!view)
+        return view.error();
+    const auto validation = validate_batch_counts(batch.meshes.size(), batch.descriptions.size(),
+                                                  batch.capture_scene_before);
     if (!validation)
         return validation.error();
-    if (!target_result.value().valid || meshes.empty()) {
+    if (!view.value().valid || batch.meshes.empty())
         return {};
-    }
 
     RenderStateGuard state_guard;
-    const IndexedDrawResources batch_resources{target_result.value(), pipeline_result.value(), {}};
-    configure_indexed_pass_state(batch_resources);
-    Result<EnvironmentDrawResources> environment = environment_draw_resources(descriptions.front());
-    if (!environment) {
+    state_guard.configure_clip_space(view.value().depth);
+    const auto environment = environment_draw_resources(batch.descriptions.front());
+    if (!environment)
         return environment.error();
-    }
-
-    upload_indexed_frame_uniforms(pipeline_result.value(), descriptions.front());
-    upload_indexed_clipping_uniforms(pipeline_result.value().uniforms, descriptions.front());
+    if (environment.value().specular != 0)
+        state_guard.enable_seamless_cube_map();
     bind_environment_textures(environment.value());
-    const Result<void> submitted = submit_indexed_batch_items(batch_resources, meshes, descriptions,
-                                                              target, capture_scene_before);
-    if (!submitted) {
+    const auto submitted =
+        batch.occlusion_count
+            ? submit_occluded_batch(target, view.value(), pipeline, batch, optical)
+            : submit_surfaces(target, view.value(), pipeline, batch);
+    if (!submitted)
         return submitted.error();
-    }
-    if (glGetError() != GL_NO_ERROR) {
+    if (glGetError() != GL_NO_ERROR)
         return Error{ErrorCode::draw_submission_failed,
                      "OpenGL reported an error while submitting an indexed draw batch"};
-    }
-
     mark_render_target_stale(target);
     return {};
 }

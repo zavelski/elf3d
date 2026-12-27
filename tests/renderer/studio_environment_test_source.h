@@ -75,7 +75,7 @@ class TestStudioEnvironmentSource final : public StudioEnvironmentSource {
     {
     }
 
-    [[nodiscard]] Result<std::span<const std::byte>> bytes() noexcept override
+    [[nodiscard]] Result<std::span<const std::byte>> bytes(EnvironmentPreset) noexcept override
     {
         ++read_count_;
         return std::span<const std::byte>{bytes_};

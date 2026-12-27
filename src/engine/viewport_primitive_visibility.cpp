@@ -82,6 +82,27 @@ Result<PrimitiveInstance> Viewport::selected_primitive_at(std::size_t index) con
         return Error{ErrorCode::graphics_shutdown, "The viewport has no graphics resources"};
     return impl_->viewport->selected_primitive_at(index);
 }
+Result<void> Viewport::set_selected_entities(const Scene& scene,
+                                             std::span<const EntityId> roots) noexcept
+{
+    if (!impl_ || !impl_->viewport)
+        return Error{ErrorCode::graphics_shutdown, "The viewport has no graphics resources"};
+    const auto* storage = scene::Access::storage(scene);
+    if (!storage)
+        return Error{ErrorCode::invalid_argument, "Entity selection requires a live Scene"};
+    return detail::fatal_exception_boundary(
+        [&] { return impl_->viewport->set_selected_entities(*storage, roots); });
+}
+std::size_t Viewport::selected_entity_count() const noexcept
+{
+    return impl_ && impl_->viewport ? impl_->viewport->selected_entity_count() : 0;
+}
+Result<EntityId> Viewport::selected_entity_at(std::size_t index) const noexcept
+{
+    if (!impl_ || !impl_->viewport)
+        return Error{ErrorCode::graphics_shutdown, "The viewport has no graphics resources"};
+    return impl_->viewport->selected_entity_at(index);
+}
 Result<void> Viewport::fit_to_entities(Scene& scene, EntityId camera,
                                        std::span<const EntityId> roots) noexcept
 {

@@ -65,6 +65,7 @@
     <ClCompile Include="..\..\tests\gltf\gltf_geometry_input_test.cpp"><ObjectFileName>$(IntDir)tests_gltf_geometry_input_test.obj</ObjectFileName></ClCompile>
     <ClCompile Include="..\..\tests\gltf\gltf_png_stream_test.cpp"><ObjectFileName>$(IntDir)tests_gltf_png_stream_test.obj</ObjectFileName></ClCompile>
     <ClCompile Include="..\..\tests\gltf\gltf_image_input_test.cpp"><ObjectFileName>$(IntDir)tests_gltf_image_input_test.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\tests\gltf\gltf_image_reuse_test.cpp"><ObjectFileName>$(IntDir)tests_gltf_image_reuse_test.obj</ObjectFileName></ClCompile>
     <ClCompile Include="..\..\tests\gltf\gltf_importer_test.cpp">
       <ObjectFileName>$(IntDir)tests_gltf_gltf_importer_test.obj</ObjectFileName>
     </ClCompile>
@@ -76,6 +77,9 @@
     </ClCompile>
     <ClCompile Include="..\..\tests\gltf\gltf_metadata_round_trip_test.cpp">
       <ObjectFileName>$(IntDir)tests_gltf_gltf_metadata_round_trip_test.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\tests\gltf\gltf_node_round_trip_test.cpp">
+      <ObjectFileName>$(IntDir)tests_gltf_gltf_node_round_trip_test.obj</ObjectFileName>
     </ClCompile>
     <ClCompile Include="..\..\tests\gltf\gltf_camera_round_trip_test.cpp">
       <ObjectFileName>$(IntDir)tests_gltf_gltf_camera_round_trip_test.obj</ObjectFileName>

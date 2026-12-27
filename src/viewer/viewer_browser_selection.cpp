@@ -1,6 +1,7 @@
 #include "viewer_tools.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <new>
 #include <utility>
 
@@ -136,6 +137,17 @@ prepare_selection(Scene& scene, std::vector<BrowserSelectionKey> replacement)
     return result;
 }
 
+[[nodiscard]] std::vector<EntityId> viewport_roots(const PreparedBrowserSelection& selection)
+{
+    auto roots = selection.active;
+    if (selection.viewport_primary) {
+        const auto primary = std::find(roots.begin(), roots.end(), *selection.viewport_primary);
+        if (primary != roots.end())
+            std::rotate(roots.begin(), primary, primary + 1);
+    }
+    return roots;
+}
+
 [[nodiscard]] std::size_t project_entries(std::span<SelectionTool::Entry> entries,
                                           std::span<const EntityId> active)
 {
@@ -152,6 +164,7 @@ prepare_selection(Scene& scene, std::vector<BrowserSelectionKey> replacement)
 
 void SelectionTool::refresh_browser_projection(Scene& scene)
 {
+    advance_browser_revision();
     resource_feedback_dirty_ = true;
     std::vector<BrowserSelectionKey> retained;
     retained.reserve(browser_selection_.size());
@@ -176,6 +189,38 @@ void SelectionTool::refresh_browser_projection(Scene& scene)
     }
 }
 
+Result<void> SelectionTool::resolve_object_feedback(Scene& scene, Viewport& viewport)
+{
+    if (!resource_feedback_dirty_ && resource_feedback_hierarchy_ == scene.hierarchy_revision())
+        return {};
+    auto prepared = prepare_selection(scene, browser_selection_);
+    if (!prepared)
+        return prepared.error();
+    auto& state = prepared.value();
+    if (browser_primary_) {
+        const auto primary = active_entity(scene, *browser_primary_);
+        if (!primary)
+            return primary.error();
+        state.viewport_primary = primary.value();
+    }
+    const auto roots = viewport_roots(state);
+    if (const auto selected = viewport.set_selected_entities(scene, roots); !selected)
+        return selected.error();
+    resource_feedback_dirty_ = false;
+    resource_feedback_hierarchy_ = scene.hierarchy_revision();
+    return {};
+}
+
+std::uint64_t SelectionTool::browser_revision() const noexcept
+{
+    return browser_revision_;
+}
+void SelectionTool::advance_browser_revision() noexcept
+{
+    if (browser_revision_ == std::numeric_limits<std::uint64_t>::max())
+        fatal_error("Browser selection revision exhausted");
+    ++browser_revision_;
+}
 BrowserSelectionDomain SelectionTool::browser_domain() const noexcept
 {
     return browser_domain_;
@@ -195,6 +240,19 @@ bool SelectionTool::browser_selected(const BrowserSelectionKey& key) const noexc
     return found != browser_selection_.end() && *found == key;
 }
 
+void SelectionTool::commit_browser_keys(std::vector<BrowserSelectionKey> keys,
+                                        std::optional<BrowserSelectionKey> primary)
+{
+    if (browser_selection_ != keys || browser_primary_ != primary)
+        advance_browser_revision();
+    if (!keys.empty())
+        browser_domain_ = resource_key(keys.front()) ? BrowserSelectionDomain::resources
+                                                     : BrowserSelectionDomain::objects;
+    browser_selection_ = std::move(keys);
+    browser_primary_ = primary;
+    resource_feedback_dirty_ = true;
+}
+
 Result<void>
 SelectionTool::set_browser_selection(Scene& scene, Viewport& viewport,
                                      std::span<const BrowserSelectionKey> values) noexcept
@@ -210,22 +268,14 @@ SelectionTool::set_browser_selection(Scene& scene, Viewport& viewport,
             return prepared.error();
         }
         auto& state = prepared.value();
-        if (state.viewport_primary) {
-            if (const auto selected = viewport.set_selected_entity(scene, *state.viewport_primary);
-                !selected) {
-                return selected.error();
-            }
-        } else {
-            viewport.clear_selection();
-        }
+        if (!resource_feedback_dirty_ && browser_selection_ == state.keys &&
+            browser_primary_ == state.primary)
+            return {};
+        const auto roots = viewport_roots(state);
+        if (const auto selected = viewport.set_selected_entities(scene, roots); !selected)
+            return selected.error();
         selected_count_ = project_entries(entries_, state.active);
-        if (!state.keys.empty()) {
-            browser_domain_ = resource_key(state.keys.front()) ? BrowserSelectionDomain::resources
-                                                               : BrowserSelectionDomain::objects;
-        }
-        browser_selection_ = std::move(state.keys);
-        browser_primary_ = state.primary;
-        resource_feedback_dirty_ = true;
+        commit_browser_keys(std::move(state.keys), state.primary);
         return {};
     } catch (const std::bad_alloc&) {
         fatal_error("Browser selection allocation failed");

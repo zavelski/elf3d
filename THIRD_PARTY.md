@@ -17,5 +17,9 @@ runtime assets retain their own licenses and notices.
 | Droid Sans | Android Open Source Project revision `dba35c0` | Apache 2.0 | `src/viewer/assets/font/DroidSans-LICENSE-APACHE-2.0.txt` |
 | Madame Walker Theatre README screenshot subject | IUPUI University Library | CC BY 4.0 | `docs/assets/readme/ATTRIBUTION.md` |
 
+GLAD uses the C generator from version 2.0.8 with
+`python -m glad --reproducible --api gl:core=4.1 --extensions GL_ARB_clip_control --out-path <staging> c`.
+The checked-in output is the native build input.
+
 The corresponding source and notices are included in the repository and in the
 applicable binary distribution.

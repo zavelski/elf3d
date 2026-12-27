@@ -19,7 +19,7 @@ namespace elf3d::model::detail {
 [[nodiscard]] bool finite(Float2 value) noexcept;
 [[nodiscard]] bool finite(Float3 value) noexcept;
 [[nodiscard]] bool finite(Color4 value) noexcept;
-[[nodiscard]] bool finite(const Float4x4& value) noexcept;
+[[nodiscard]] bool finite(const Double4x4& value) noexcept;
 [[nodiscard]] bool valid_alpha(AlphaMode mode) noexcept;
 [[nodiscard]] bool valid_wrap(TextureWrap wrap) noexcept;
 [[nodiscard]] bool valid_filter(TextureFilter filter) noexcept;
@@ -28,8 +28,8 @@ namespace elf3d::model::detail {
 valid_perspective_camera(const PerspectiveCameraDescription& description) noexcept;
 [[nodiscard]] bool valid_material_factors(const ModelMaterialDescription& description) noexcept;
 [[nodiscard]] bool valid_material_mappings(const ModelMaterialDescription& description) noexcept;
-[[nodiscard]] Result<void>
-validate_image_description(const ModelImageDescription& description) noexcept;
+[[nodiscard]] Result<void> validate_image_description(const ModelImageDescription& description,
+                                                      bool deferred = false) noexcept;
 [[nodiscard]] Result<std::size_t> expected_image_bytes(std::uint32_t width, std::uint32_t height,
                                                        PixelFormat format) noexcept;
 [[nodiscard]] bool source_bytes_match(ModelImageMimeType mime,
@@ -73,7 +73,7 @@ class Document::Storage final {
         std::string name;
         std::optional<NodeId> parent;
         std::vector<NodeId> children;
-        Float4x4 local_matrix;
+        Double4x4 local_matrix;
         std::optional<MeshId> mesh;
         std::optional<PerspectiveCameraDescription> perspective_camera;
         ModelJsonMetadata metadata;
@@ -111,7 +111,15 @@ class Document::Storage final {
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         PixelFormat format = PixelFormat::rgba8_unorm;
-        model::detail::ImagePayload payload;
+        model::detail::ImagePayload pixels;
+        model::detail::ImagePayload source;
+        // Set only by the importer after decoding this exact immutable stream.
+        std::optional<bool> decoded_opaque;
+        [[nodiscard]] bool deferred() const noexcept
+        {
+            return decoded_opaque.has_value() && pixels.bytes().empty();
+        }
+        [[nodiscard]] ImageView view() const noexcept;
         ModelImageMimeType source_mime_type = ModelImageMimeType::none;
         ModelJsonMetadata metadata;
     };
@@ -341,6 +349,8 @@ class Document::Storage final {
     [[nodiscard]] bool
     valid_material_textures(const ModelMaterialDescription& description) const noexcept
     {
+        if (description.lightmap && !texture(description.lightmap->texture))
+            return false;
         const std::array<TextureId, material_texture_slot_count> slots{
             description.base_color_texture,
             description.metallic_roughness_texture,
@@ -491,7 +501,7 @@ class Document::Storage final {
     {
         for (const ImageRecord& image : images) {
             statistics.decoded_image_bytes +=
-                static_cast<std::uint64_t>(image.payload.pixels().size());
+                static_cast<std::uint64_t>(image.width) * image.height * 4U;
         }
     }
 

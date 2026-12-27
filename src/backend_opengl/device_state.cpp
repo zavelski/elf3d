@@ -50,7 +50,7 @@ bool is_opengl_texture(const graphics::Texture2D* texture) noexcept
     return texture == nullptr || texture->backend_resource_token() == opengl_resource_token();
 }
 
-[[nodiscard]] GpuTimerQueryRing& gpu_timing_ring(std::array<GpuTimerQueryRing, 3>& rings,
+[[nodiscard]] GpuTimerQueryRing& gpu_timing_ring(std::array<GpuTimerQueryRing, 4>& rings,
                                                  GpuTimingKind kind) noexcept
 {
     auto ring = rings.begin();
@@ -61,6 +61,8 @@ bool is_opengl_texture(const graphics::Texture2D* texture) noexcept
         return *std::next(ring);
     case GpuTimingKind::resolve:
         return *std::next(ring, 2);
+    case GpuTimingKind::hidden_edges:
+        return *std::next(ring, 3);
     }
     return *ring;
 }
@@ -150,8 +152,9 @@ void GpuTimerQueryRing::poll() noexcept
     }
 }
 
-OpenGLDeviceState::OpenGLDeviceState(GLint maximum_texture_size) noexcept
-    : owner_thread_(std::this_thread::get_id()), maximum_texture_size_(maximum_texture_size)
+OpenGLDeviceState::OpenGLDeviceState(GLint maximum_texture_size, DepthRasterState depth) noexcept
+    : owner_thread_(std::this_thread::get_id()), maximum_texture_size_(maximum_texture_size),
+      depth_(depth)
 {
 }
 
@@ -240,6 +243,10 @@ Result<OpenGLTextureView> OpenGLDeviceState::native_texture_view(TextureHandle h
 
 bool OpenGLDeviceState::begin_gpu_timing(GpuTimingKind kind) noexcept
 {
+    if (kind == GpuTimingKind::main)
+        main_timing_has_hidden_edges_ = false;
+    else if (kind == GpuTimingKind::hidden_edges)
+        main_timing_has_hidden_edges_ = true;
     return gpu_timing_ring(gpu_timing_rings_, kind).begin();
 }
 
@@ -250,7 +257,11 @@ void OpenGLDeviceState::end_gpu_timing(GpuTimingKind kind) noexcept
 
 GpuTimingResult OpenGLDeviceState::latest_gpu_timing(GpuTimingKind kind) noexcept
 {
-    return gpu_timing_ring(gpu_timing_rings_, kind).latest();
+    const auto visible = gpu_timing_ring(gpu_timing_rings_, kind).latest();
+    if (kind != GpuTimingKind::main || !main_timing_has_hidden_edges_)
+        return visible;
+    const auto hidden = gpu_timing_ring(gpu_timing_rings_, GpuTimingKind::hidden_edges).latest();
+    return {visible.milliseconds + hidden.milliseconds, visible.available && hidden.available};
 }
 
 void OpenGLDeviceState::shut_down() noexcept
@@ -313,10 +324,10 @@ RenderStateGuard::RenderStateGuard() noexcept
     constexpr std::array<GLenum, 2> texture_cube_units{GL_TEXTURE5, GL_TEXTURE6};
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw_framebuffer_);
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_framebuffer_);
-    glGetIntegerv(GL_VIEWPORT, viewport_);
-    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear_color_);
+    glGetIntegerv(GL_VIEWPORT, viewport_.data());
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear_color_.data());
     glGetDoublev(GL_DEPTH_CLEAR_VALUE, &depth_clear_value_);
-    glGetBooleanv(GL_COLOR_WRITEMASK, color_mask_);
+    glGetBooleanv(GL_COLOR_WRITEMASK, color_mask_.data());
     glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask_);
     scissor_enabled_ = glIsEnabled(GL_SCISSOR_TEST);
     framebuffer_srgb_enabled_ = glIsEnabled(GL_FRAMEBUFFER_SRGB);
@@ -352,8 +363,8 @@ RenderStateGuard::RenderStateGuard() noexcept
     glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &blend_equation_alpha_);
     glGetIntegerv(GL_CULL_FACE_MODE, &cull_face_mode_);
     glGetIntegerv(GL_FRONT_FACE, &front_face_);
-    glGetIntegerv(GL_POLYGON_MODE, polygon_mode_);
-    glGetDoublev(GL_DEPTH_RANGE, depth_range_);
+    glGetIntegerv(GL_POLYGON_MODE, polygon_mode_.data());
+    glGetDoublev(GL_DEPTH_RANGE, depth_range_.data());
 }
 
 void RenderStateGuard::capture_sampler_binding(std::size_t unit) noexcept
@@ -364,8 +375,34 @@ void RenderStateGuard::capture_sampler_binding(std::size_t unit) noexcept
         glBindSampler(static_cast<GLuint>(unit), 0);
 }
 
+void RenderStateGuard::enable_seamless_cube_map() noexcept
+{
+    if (glIsEnabled(GL_TEXTURE_CUBE_MAP_SEAMLESS) == GL_FALSE) {
+        glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+        restore_seamless_cube_map_ = true;
+    }
+}
+
+void RenderStateGuard::configure_clip_space(DepthRasterState depth) noexcept
+{
+    if (depth.clip_control == nullptr) {
+        return;
+    }
+    glGetIntegerv(GL_CLIP_ORIGIN, &clip_origin_);
+    glGetIntegerv(GL_CLIP_DEPTH_MODE, &clip_depth_mode_);
+    const GLenum mode = depth.reversed() ? GL_ZERO_TO_ONE : GL_NEGATIVE_ONE_TO_ONE;
+    if (clip_origin_ != GL_LOWER_LEFT || clip_depth_mode_ != static_cast<GLint>(mode)) {
+        restore_clip_control_ = depth.clip_control;
+        depth.clip_control(GL_LOWER_LEFT, mode);
+    }
+}
+
 RenderStateGuard::~RenderStateGuard()
 {
+    if (restore_clip_control_ != nullptr) {
+        restore_clip_control_(static_cast<GLenum>(clip_origin_),
+                              static_cast<GLenum>(clip_depth_mode_));
+    }
     constexpr std::array<GLenum, 14> texture_2d_units{
         GL_TEXTURE0,  GL_TEXTURE1,  GL_TEXTURE2,  GL_TEXTURE3,  GL_TEXTURE4,
         GL_TEXTURE7,  GL_TEXTURE8,  GL_TEXTURE9,  GL_TEXTURE10, GL_TEXTURE11,
@@ -381,6 +418,8 @@ RenderStateGuard::~RenderStateGuard()
     set_enabled(GL_POLYGON_OFFSET_FILL, polygon_offset_fill_enabled_);
     set_enabled(GL_PRIMITIVE_RESTART, primitive_restart_enabled_);
     set_enabled(GL_RASTERIZER_DISCARD, rasterizer_discard_enabled_);
+    if (restore_seamless_cube_map_)
+        glDisable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
     glColorMask(color_mask_[0], color_mask_[1], color_mask_[2], color_mask_[3]);
     glDepthMask(depth_mask_);
     glDepthFunc(static_cast<GLenum>(depth_function_));

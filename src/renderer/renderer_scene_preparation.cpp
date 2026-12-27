@@ -6,9 +6,23 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 namespace elf3d::renderer {
 namespace {
+void meter_lightmap(SceneGraphicsPreparationStatus& status, float reference, float intensity)
+{
+    const double irradiance = static_cast<double>(reference) * intensity;
+    if (irradiance <= 0)
+        return;
+    // Map a bright diffuse white to unity. Use one exposure for all charts,
+    // including shared images with different authored scales.
+    const double ev = std::log2(std::numbers::pi / irradiance);
+    const auto rounded = static_cast<float>(std::round(ev * 10.0) / 10.0);
+    status.suggested_lightmap_exposure_ev =
+        std::min(status.suggested_lightmap_exposure_ev.value_or(8.F), std::max(-8.F, rounded));
+}
+
 [[nodiscard]] bool active_slot(const scene::RuntimePrimitiveView& primitive,
                                std::size_t index) noexcept
 {
@@ -192,7 +206,8 @@ Renderer::advance_scene_texture(const scene::Storage& scene, SceneResourcePrepar
         return step;
     }
     const auto& entity = *scene.entities()[state.entity_index];
-    const auto primitive = scene.runtime_primitive(entity.id, state.primitive_index);
+    const auto primitive =
+        scene.runtime_primitive(entity.id, state.primitive_index, !state.realtime_variant);
     if (!primitive)
         return primitive.error();
     while (state.texture_slot < graphics::material_texture_count) {
@@ -214,8 +229,11 @@ Renderer::advance_scene_texture(const scene::Storage& scene, SceneResourcePrepar
         {remaining.upload_bytes, remaining.driver_calls, remaining.transfer_bytes});
     if (!prepared)
         return prepared.error();
-    if (prepared.value().ready)
+    if (prepared.value().ready) {
+        meter_lightmap(state.status, prepared.value().lightmap_reference,
+                       primitive.value().material_view.lightmap_intensity.value_or(0.F));
         ++state.texture_slot;
+    }
     return texture_work(prepared.value());
 }
 SceneResourceWork Renderer::clear_scene_draw_metadata(const scene::Storage& scene,
@@ -252,7 +270,8 @@ Renderer::advance_scene_resource_unit(const scene::Storage& scene, SceneResource
         state.phase <= SceneResourcePhase::auxiliary)
         return advance_scene_environment(state, remaining);
     const auto& entity = *scene.entities()[state.entity_index];
-    const auto primitive = scene.runtime_primitive(entity.id, state.primitive_index);
+    const auto primitive =
+        scene.runtime_primitive(entity.id, state.primitive_index, !state.realtime_variant);
     if (!primitive)
         return primitive.error();
     if (state.phase == SceneResourcePhase::mesh) {
@@ -277,14 +296,16 @@ Result<SceneResourceWork> Renderer::finish_scene_primitive(const scene::Storage&
     RenderItem item;
     item.entity = entity.id;
     item.primitive_index = state.primitive_index;
+    const auto primitive =
+        scene.runtime_primitive(entity.id, state.primitive_index, !state.realtime_variant);
+    if (!primitive)
+        return primitive.error();
+    item.lightmapped = primitive.value().material_view.lightmap_intensity.has_value();
     RenderStatistics statistics;
     const auto packet_index = cached_draw_packet_index(scene, item, statistics);
     if (!packet_index)
         return packet_index.error();
     auto& packet = mutable_draw_packet(scene, item, packet_index.value());
-    const auto primitive = scene.runtime_primitive(entity.id, state.primitive_index);
-    if (!primitive)
-        return primitive.error();
     std::uint64_t uploads = 0;
     const auto textures = prepare_draw_textures(scene, primitive.value(), packet, uploads, true);
     if (!textures)
@@ -293,9 +314,17 @@ Result<SceneResourceWork> Renderer::finish_scene_primitive(const scene::Storage&
     ELF3D_ASSERT(statistics.gpu_buffer_uploads == 0 && statistics.gpu_texture_uploads == 0 &&
                  uploads == 0);
     packet.lit_textures_prepared = true;
-    ++state.primitive_index;
-    ++state.status.completed_primitives;
-    state.phase = SceneResourcePhase::scanning;
+    // Admit the original material through the same bounded texture steps so a
+    // mode switch never needs a synchronous upload after scene preparation.
+    state.realtime_variant = item.lightmapped;
+    if (item.lightmapped) {
+        state.texture_slot = 0;
+        state.phase = SceneResourcePhase::textures;
+    } else {
+        ++state.primitive_index;
+        ++state.status.completed_primitives;
+        state.phase = SceneResourcePhase::scanning;
+    }
     SceneResourceWork step;
     step.phase = GraphicsPreparationPhase::draw_metadata;
     step.progressed = true;
@@ -313,11 +342,13 @@ Renderer::scene_resource_status(const scene::Storage& scene) const noexcept
         if (status.source_revision != scene.render_content_revision())
             status.state = GraphicsPreparationState::failed;
     }
-    status.shared_environment_bytes = environment_ ? environment_->resident_bytes
-                                      : environment_preparation_
-                                          ? environment_preparation_->allocated_bytes()
-                                          : 0;
-    status.environment_ready = environment_ != nullptr;
+    status.shared_environment_bytes = resident_environment_bytes();
+    for (const auto& slot : environments_) {
+        if (slot.preparation)
+            status.shared_environment_bytes += slot.preparation->allocated_bytes();
+    }
+    status.environment_ready =
+        bool(environments_[environment_slot(default_environment_preset)].resources);
     status.pipelines_ready = pipelines_ && pipelines_->complete();
     status.auxiliary_graphics_ready = device_->auxiliary_graphics_status().complete();
     return status;

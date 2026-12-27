@@ -8,13 +8,13 @@ complete command and control listing, see `VIEWER.md`.
 Run the Release build:
 
 ```powershell
-.\win\viewer\bin\Release\elf3d_viewer.exe
+.\x64\elf3d_viewer.exe
 ```
 
 Open a model immediately:
 
 ```powershell
-.\win\viewer\bin\Release\elf3d_viewer.exe "C:\Models\scene.gltf"
+.\x64\elf3d_viewer.exe "C:\Models\scene.gltf"
 ```
 
 The viewer accepts `.gltf` and `.glb` files. You can also:
@@ -23,11 +23,12 @@ The viewer accepts `.gltf` and `.glb` files. You can also:
 - click the Open toolbar button;
 - drag and drop a model onto the window.
 
-Save a loaded model with **File > Save As...**, `Ctrl+Shift+S`, or the Save As
+Save a loaded model with **File > Save As...**, `Ctrl+S` or `Ctrl+Shift+S`, or the Save As
 toolbar button immediately after Open.
 
-Elf3D remembers the folder of the last successfully opened or saved model and
-uses it the next time the Open or Save As browser appears.
+Elf3D remembers the last model folder for this session. **Window > Save Settings**
+explicitly retains it, appearance, preset options and docking for later launches.
+**Reset Settings** restores defaults; ordinary session changes are not autosaved.
 
 In Save As, double-click an existing file to select it as the save target; the
 viewer still asks before replacing it. Right-click a model file in either file
@@ -48,12 +49,12 @@ executable; it contains the UI font and toolbar icons.
 
 The main window is a dockable workspace:
 
-- **3D View** contains the rendered scene and receives mouse navigation;
-- **Scene Hierarchy** shows entities, cameras, parent-child relationships, and
+- **3D View** displays the scene and supports mouse and keyboard navigation
+- **Scene Browser** shows entities, cameras, parent-child relationships, and
   visibility;
 - **Model Information** shows geometry, material, image, renderer, and import
   diagnostics;
-- **Selection** shows the current selection, hit details, and highlight
+- **Properties** shows the current selection, hit details, and highlight
   settings;
 - **Rendering** controls the background color and lighting;
 - **Measurement** controls distance measurement and its overlay;
@@ -62,12 +63,13 @@ The main window is a dockable workspace:
 - **Status Bar** shows the active tool, selection, viewport, and
   performance information.
 
-Panels can be shown or hidden from **View**. Use **View > Reset Layout** if the
+Panels can be shown or hidden from **Window**. Use **Window > Reset Dock Layout** if the
 docking arrangement becomes inconvenient.
 
 ## Scene Navigation
 
-Keep the pointer over the **3D View**.
+Keep the pointer over the **3D View**. You can move with the keyboard alone,
+even before your first click.
 
 | Input | Action |
 | --- | --- |
@@ -78,25 +80,23 @@ Keep the pointer over the **3D View**.
 | Middle drag | Pan. |
 | Right drag | Slower pan. |
 | Mouse wheel | Dolly forward or backward. |
-| Hold left or right mouse + `W` / `S` | Move toward or away from the working center. |
-| Hold left or right mouse + `A` / `D` | Pan left or right. |
-| Hold left or right mouse + `Q` / `E` | Move downward or upward on the global Y axis. |
+| `W` / `S` | Move forward or backward along the viewing direction. |
+| `A` / `D` | Move left or right relative to the camera. |
+| `Q` / `E` | Move downward or upward on the global Y axis. |
 | Plain click on geometry while Select is active | Set that surface point as the navigation anchor. |
 | `F` | Fit all currently visible content. |
 | `Home` | Reset the camera. |
 
-A useful workflow is:
+To walk through a model, hold `W` and drag with the left mouse button to steer.
+With any movement key held, the drag turns the camera about its current
+position. This also works if you press the key partway through an orbit.
+Release the key to stop moving and keep looking around until you release
+the mouse button. To look around without taking a step, hold `Space` as you
+start the drag.
 
-1. Plain-click the part of the model you want to inspect.
-2. Scroll to move toward it.
-3. Left-drag to orbit around that point.
-4. Use middle-drag or `X` + left-drag for small framing corrections.
-5. Press `F` if you get lost.
-
-When no explicit surface anchor exists, starting a new orbit chooses a working
-center from the visible scene. Hold `Space` while starting a left-drag orbit to
-skip that center update and rotate the camera in place from its current world
-position; the mode stays fixed until the drag ends.
+To inspect an object, click its surface and scroll toward it. A new plain left
+drag chooses an orbit center from the visible scene. Use middle drag for small
+framing corrections and press `F` to fit the visible scene.
 
 During an active drag, Elf3D hides and captures the pointer. You can therefore
 continue dragging beyond the edge of the 3D panel. Switching between held mouse
@@ -126,7 +126,7 @@ modal dialog is open.
 
 ## Selecting Objects
 
-Press `S`, choose **Tools > Select**, or click the Selection toolbar button.
+Press `Shift+S`, choose **Tools > Select**, or click the Selection toolbar button.
 
 Selection in the 3D view requires:
 
@@ -137,7 +137,7 @@ Ctrl + left click
 A plain click sets a navigation anchor instead of selecting. This is
 intentional.
 
-You can also click an item directly in **Scene Hierarchy**. Hierarchy selection
+You can also click an item directly in **Scene Browser**. Hierarchy selection
 can select cameras and transform-only entities, while viewport selection only
 hits visible rendered geometry.
 
@@ -226,12 +226,17 @@ The **Rendering** panel controls:
 - light direction;
 - directional light intensity;
 - environment intensity and rotation;
-- exposure and Standard, PBR Neutral, or diagnostic-none tone mapping;
+- **Lightmaps** with Auto, Realtime, Lightmap Only and Baked PBR modes;
+- automatic or manual baked exposure and lightmap intensity;
+- **Ambient Occlusion** on realtime surfaces (default `0.35`, off at `0`);
+- realtime exposure and Standard, PBR Neutral, or diagnostic-none tone mapping;
 - compatibility-only legacy ambient intensity;
 - lighting reset.
 
-The default energy-calibrated high-contrast studio environment provides fill
-and shaped rectangular reflections.
+PBR starts with Design Interior, directional intensity `3.0` and environment
+intensity `1.35`. The stronger directional light makes changes in surface
+orientation easier to see. **Reset Lighting** restores these defaults if a
+saved profile uses different values.
 Use environment intensity for ordinary brightness/reflection adjustment, and
 rotate it to reposition highlights. **Camera Evidence** copies the exact camera,
 projection, viewport, lighting, and display values for repeatable screenshots.
@@ -263,3 +268,8 @@ resource-limit diagnostics.
 
 **Close Scene** returns to an empty scene. **Reload** is available only for
 imported models.
+
+The main toolbar provides nine visualization icons. Start with **Solid + Wireframe**
+for opaque shape and topology inspection; use **Rendering** for independent
+preset options. See [the Viewer reference](VIEWER.md#rendering-controls) for
+transparency, diagnostics, hidden edges and picking semantics.

@@ -285,7 +285,7 @@ Result<void> DocumentBuilder::set_node_mesh(NodeId node_id, MeshId mesh_id)
     return document_.set_node_mesh(node_id, mesh_id);
 }
 
-Result<void> DocumentBuilder::set_node_matrix(NodeId node_id, const Float4x4& matrix)
+Result<void> DocumentBuilder::set_node_matrix(NodeId node_id, const Double4x4& matrix)
 {
     return document_.set_node_matrix(node_id, matrix);
 }

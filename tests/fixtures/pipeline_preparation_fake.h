@@ -7,7 +7,7 @@ class FakeAuxiliaryGraphics final {
   public:
     [[nodiscard]] AuxiliaryGraphicsStatus status() const noexcept
     {
-        return {ready_[0], ready_[1], ready_[2], retiring_, pending_};
+        return {ready_[0], ready_[1], ready_[2], ready_[3], retiring_, pending_};
     }
     void fail(ShaderPipelineKind kind) noexcept
     {
@@ -15,7 +15,8 @@ class FakeAuxiliaryGraphics final {
     }
     [[nodiscard]] Result<PipelinePreparationRequest> request(ShaderPipelineKind kind) const noexcept
     {
-        if (kind < ShaderPipelineKind::picking || kind > ShaderPipelineKind::display_resolve)
+        if ((kind < ShaderPipelineKind::picking || kind > ShaderPipelineKind::display_resolve) &&
+            kind != ShaderPipelineKind::ambient_occlusion)
             return Error{ErrorCode::invalid_argument, "Expected a fake auxiliary shader"};
         if (retiring_)
             return Error{ErrorCode::invalid_argument, "Fake auxiliary shader requires retirement"};
@@ -54,10 +55,12 @@ class FakeAuxiliaryGraphics final {
   private:
     [[nodiscard]] static std::size_t index(ShaderPipelineKind kind) noexcept
     {
+        if (kind == ShaderPipelineKind::ambient_occlusion)
+            return 3;
         return static_cast<std::size_t>(kind) -
                static_cast<std::size_t>(ShaderPipelineKind::picking);
     }
-    std::array<bool, 3> ready_{};
+    std::array<bool, 4> ready_{};
     std::optional<ShaderPipelineKind> fail_kind_;
     std::optional<ShaderPipelineKind> pending_;
     bool retiring_ = false;

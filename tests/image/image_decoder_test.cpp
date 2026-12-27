@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <image/image.h>
 #include <span>
 #include <string_view>
@@ -89,6 +90,25 @@ std::uint32_t crc32(std::span<const std::uint8_t> values)
 {
     return pixel(image, 0) == 255 && pixel(image, 1) == 0 && pixel(image, 4) == 0 &&
            pixel(image, 5) == 255 && pixel(image, 8) == 0 && pixel(image, 10) == 255;
+}
+
+[[nodiscard]] bool precise_lightmap()
+{
+    constexpr std::array<std::uint8_t, 78> png{
+        {137, 80,  78,  71,  13, 10,  26,  10,  0,  0,   0,   13, 73, 72,  68,  82,
+         0,   0,   0,   2,   0,  0,   0,   1,   16, 2,   0,   0,  0,  43,  208, 52,
+         158, 0,   0,   0,   21, 73,  68,  65,  84, 120, 156, 99, 96, 96,  100, 248,
+         207, 200, 192, 194, 88, 255, 255, 255, 63, 0,   17,  41, 4,  130, 54,  20,
+         37,  28,  0,   0,   0,  0,   73,  69,  78, 68,  174, 66, 96, 130}};
+    using namespace elf3d::image;
+    const auto decoded = decode_image(bytes(png), DecodeFormat::linear_rgba16);
+    std::array<std::uint16_t, 8> codes{};
+    if (!decoded || decoded.value().pixels.size() != sizeof(codes))
+        return false;
+    std::memcpy(codes.data(), decoded.value().pixels.data(), sizeof(codes));
+    return codes == std::array<std::uint16_t, 8>{1, 255, 256, 65535, 1025, 32767, 65534, 65535} &&
+           !decode_image(bytes(rgb_png), DecodeFormat::linear_rgba16) &&
+           !decode_image(bytes(png).first(30), DecodeFormat::linear_rgba16);
 }
 
 [[nodiscard]] int verify_rgb_png()
@@ -226,6 +246,8 @@ constexpr std::string_view plain_cmyk_jpeg =
 
 int elf3d_image_decode_test()
 {
+    if (!precise_lightmap())
+        return 40;
     const int rgb = verify_rgb_png();
     if (rgb != 0) {
         return rgb;

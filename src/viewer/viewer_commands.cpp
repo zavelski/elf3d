@@ -35,8 +35,8 @@ namespace {
 
 [[nodiscard]] bool command_targets_scene(ViewerCommandKind kind) noexcept
 {
-    return kind == ViewerCommandKind::show_save_dialog || kind == ViewerCommandKind::save_model ||
-           lifecycle_or_view_command(kind) || transient_command(kind) || entity_command(kind);
+    return kind == ViewerCommandKind::show_save_dialog || lifecycle_or_view_command(kind) ||
+           transient_command(kind) || entity_command(kind);
 }
 
 template <typename Command>
@@ -48,18 +48,13 @@ template <typename Command>
 [[nodiscard]] bool enabled_for(const ShowOpenDialogCommand&,
                                const ViewerCapabilitySnapshot& capabilities) noexcept
 {
-    return !capabilities.model_busy;
+    return !capabilities.model_busy && !capabilities.file_dialog_active;
 }
-[[nodiscard]] bool enabled_for(const SaveModelCommand&,
-                               const ViewerCapabilitySnapshot& capabilities) noexcept
-{
-    return capabilities.scene_imported && !capabilities.model_busy;
-}
-
 [[nodiscard]] bool enabled_for(const ShowSaveDialogCommand&,
                                const ViewerCapabilitySnapshot& capabilities) noexcept
 {
-    return capabilities.scene_imported && !capabilities.model_busy;
+    return capabilities.scene_imported && !capabilities.model_busy &&
+           !capabilities.file_dialog_active;
 }
 
 [[nodiscard]] bool enabled_for(const ReloadSceneCommand&,
@@ -101,12 +96,11 @@ template <typename Command>
     return capabilities.view_available;
 }
 
-[[nodiscard]] bool enabled_for(const SetShadingModeCommand& command,
+[[nodiscard]] bool enabled_for(const SetVisualizationPresetCommand& command,
                                const ViewerCapabilitySnapshot& capabilities) noexcept
 {
     return capabilities.view_available && capabilities.spatial_available &&
-           (command.mode == RenderShadingMode::standard ||
-            command.mode == RenderShadingMode::unlit);
+           valid_visualization_preset(command.preset);
 }
 
 [[nodiscard]] bool enabled_for(const SetBackfaceCullingCommand&,
@@ -167,11 +161,6 @@ template <typename Command>
 {
     return ViewerCommandKind::show_open_dialog;
 }
-[[nodiscard]] ViewerCommandKind kind_of(const SaveModelCommand&) noexcept
-{
-    return ViewerCommandKind::save_model;
-}
-
 [[nodiscard]] ViewerCommandKind kind_of(const ShowSaveDialogCommand&) noexcept
 {
     return ViewerCommandKind::show_save_dialog;
@@ -179,6 +168,14 @@ template <typename Command>
 [[nodiscard]] ViewerCommandKind kind_of(const ResetViewerLayoutCommand&) noexcept
 {
     return ViewerCommandKind::reset_layout;
+}
+[[nodiscard]] ViewerCommandKind kind_of(const SaveViewerSettingsCommand&) noexcept
+{
+    return ViewerCommandKind::save_settings;
+}
+[[nodiscard]] ViewerCommandKind kind_of(const ResetViewerSettingsCommand&) noexcept
+{
+    return ViewerCommandKind::reset_settings;
 }
 [[nodiscard]] ViewerCommandKind kind_of(const ReloadSceneCommand&) noexcept
 {
@@ -200,9 +197,9 @@ template <typename Command>
 {
     return ViewerCommandKind::frame_selection;
 }
-[[nodiscard]] ViewerCommandKind kind_of(const SetShadingModeCommand&) noexcept
+[[nodiscard]] ViewerCommandKind kind_of(const SetVisualizationPresetCommand&) noexcept
 {
-    return ViewerCommandKind::set_shading_mode;
+    return ViewerCommandKind::set_visualization_preset;
 }
 [[nodiscard]] ViewerCommandKind kind_of(const SetBackfaceCullingCommand&) noexcept
 {
@@ -295,8 +292,9 @@ disabled_view_reason(const ViewerCapabilitySnapshot& capabilities) noexcept
 {
     return kind == ViewerCommandKind::set_backface_culling ||
            kind == ViewerCommandKind::frame_selection ||
-           kind == ViewerCommandKind::set_shading_mode || kind == ViewerCommandKind::fit_view ||
-           kind == ViewerCommandKind::reset_view || kind == ViewerCommandKind::activate_tool;
+           kind == ViewerCommandKind::set_visualization_preset ||
+           kind == ViewerCommandKind::fit_view || kind == ViewerCommandKind::reset_view ||
+           kind == ViewerCommandKind::activate_tool;
 }
 } // namespace
 const char* viewer_command_disabled_reason(const ViewerCommand& command,
@@ -309,6 +307,8 @@ const char* viewer_command_disabled_reason(const ViewerCommand& command,
         return disabled_view_reason(capabilities);
     if (capabilities.model_busy)
         return "Another model operation is in progress.";
+    if (capabilities.file_dialog_active)
+        return "Complete or cancel the open file dialog first.";
     if (!capabilities.scene_imported)
         return "Open a model to use this action.";
     return "The current scene or selection does not support this action.";

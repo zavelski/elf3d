@@ -4,7 +4,16 @@
 #include <graphics/pipeline_preparation.h>
 
 namespace elf3d::backend::opengl::device_detail {
-enum class ShaderUniformInterface : std::uint8_t { pbr, unbound };
+enum class ShaderUniformInterface : std::uint8_t {
+    pbr,
+    unbound,
+    inspection,
+    inspection_edges,
+    pbr_edges,
+    extended_ao,
+    extended_edges_ao
+};
+[[nodiscard]] bool inspection_uniforms_valid(const UniformLocations& locations) noexcept;
 [[nodiscard]] Result<std::unique_ptr<graphics::GraphicsPipelinePreparation>>
 begin_shader_program(std::shared_ptr<OpenGLDeviceState> state,
                      const graphics::GraphicsPipelineDescription& description,

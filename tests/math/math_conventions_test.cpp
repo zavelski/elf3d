@@ -170,6 +170,30 @@ bool nearly_equal(float left, float right) noexcept
     return 0;
 }
 
+[[nodiscard]] int verify_reversed_projection()
+{
+    using namespace elf3d;
+    constexpr float near_plane = 0.00001F;
+    constexpr float far_plane = 1000000000.0F;
+    constexpr auto reversed = math::DepthConvention::reversed;
+    const auto projection = math::perspective_matrix(1.0F, 1.0F, near_plane, far_plane, reversed);
+    if (!projection)
+        return 36;
+    const auto matrix = math::to_matrix(projection.value());
+    const auto clip_near = matrix * math::Vector4{0.0F, 0.0F, -near_plane, 1.0F};
+    const auto clip_far = matrix * math::Vector4{0.0F, 0.0F, -far_plane, 1.0F};
+    if (!nearly_equal(clip_near.z / clip_near.w, 1.0F) || clip_far.z / clip_far.w > 1e-8F)
+        return 37;
+
+    const float z = 50.0F;
+    const auto clip = matrix * math::Vector4{0.0F, 0.0F, -z, 1.0F};
+    const auto world = math::unproject_reversed_viewport_point(
+        Float4x4{}, projection.value(), {1, 1}, {0.0F, 0.0F}, clip.z / clip.w);
+    if (!world || std::abs(world.value().z + z) > 0.0001F)
+        return 38;
+    return 0;
+}
+
 [[nodiscard]] int verify_viewport_projection()
 {
     elf3d::Transform camera_transform;
@@ -258,7 +282,7 @@ bool nearly_equal(float left, float right) noexcept
 
 int elf3d_math_conventions_test()
 {
-    const std::array<int, 11> results{{
+    const std::array<int, 12> results{{
         verify_basic_conventions(),
         verify_world_composition(),
         verify_rotation_transform(),
@@ -266,6 +290,7 @@ int elf3d_math_conventions_test()
         verify_perspective_projection(),
         verify_normal_matrix_and_orientation(),
         verify_unprojection(),
+        verify_reversed_projection(),
         verify_viewport_projection(),
         verify_small_affine_matrix(),
         verify_singular_matrix(),

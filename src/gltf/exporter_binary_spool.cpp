@@ -5,6 +5,7 @@
 #include <elf3d/core/error.h>
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <limits>
 #include <new>
@@ -16,6 +17,7 @@ namespace elf3d::gltf::exporter_detail {
 struct ExportBinarySpool::Impl {
     std::filesystem::path path;
     std::ofstream stream;
+    std::array<char, 64 * 1024> read_buffer;
     std::ifstream input;
     std::vector<std::byte> buffer;
     std::size_t used = 0;
@@ -138,7 +140,12 @@ Result<void> ExportBinarySpool::read(std::size_t offset, std::span<std::byte> de
         return ready.error();
     }
     if (!impl_->input.is_open()) {
+        // libstdc++ configures its buffer before open; MSVC needs an open FILE.
+        impl_->input.rdbuf()->pubsetbuf(impl_->read_buffer.data(),
+                                        static_cast<std::streamsize>(impl_->read_buffer.size()));
         impl_->input.open(impl_->path, std::ios::binary);
+        impl_->input.rdbuf()->pubsetbuf(impl_->read_buffer.data(),
+                                        static_cast<std::streamsize>(impl_->read_buffer.size()));
     }
     if (!impl_->input) {
         return Error{ErrorCode::source_file_write_failed, "Cannot read staged binary output"};

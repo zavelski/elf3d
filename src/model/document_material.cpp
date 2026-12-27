@@ -2,6 +2,9 @@
 
 #include <model/document_storage.h>
 
+#include <array>
+#include <optional>
+
 namespace elf3d::model::detail {
 
 [[nodiscard]] bool valid_mapping(TextureMapping mapping) noexcept
@@ -51,9 +54,14 @@ valid_material_scalar_factors(const ModelMaterialDescription& description) noexc
            value.roughness_factor <= 1 && finite(value.normal_scale);
 }
 
+[[nodiscard]] bool valid_lightmap(const std::optional<ModelLightmapDescription>& map) noexcept
+{
+    return !map || (map->texture.is_valid() && finite(map->intensity) && map->intensity >= 0);
+}
+
 [[nodiscard]] bool valid_material_factors(const ModelMaterialDescription& description) noexcept
 {
-    return valid_material_color_factors(description) &&
+    return valid_lightmap(description.lightmap) && valid_material_color_factors(description) &&
            valid_material_scalar_factors(description) && valid_alpha(description.alpha_mode) &&
            (!description.volume || valid_volume_factors(*description.volume)) &&
            (!description.transmission || valid_transmission_factors(*description.transmission)) &&
@@ -62,6 +70,9 @@ valid_material_scalar_factors(const ModelMaterialDescription& description) noexc
 
 [[nodiscard]] bool valid_material_mappings(const ModelMaterialDescription& description) noexcept
 {
+    if (description.lightmap &&
+        description.lightmap->texcoord_set >= maximum_texture_coordinate_sets)
+        return false;
     const std::array<TextureMapping, material_texture_slot_count> mappings{
         description.base_color_texture_mapping,
         description.metallic_roughness_texture_mapping,

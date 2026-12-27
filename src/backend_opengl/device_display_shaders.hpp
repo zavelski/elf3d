@@ -28,6 +28,8 @@ in vec2 v_texcoord;
 uniform sampler2D u_linear_color_texture;
 uniform float u_exposure_ev;
 uniform int u_tone_mapping;
+uniform vec4 u_background_color;
+uniform bool u_background_fixed;
 
 layout(location = 0) out vec4 fragment_color;
 
@@ -68,23 +70,51 @@ vec3 pbr_neutral_tone_mapping(vec3 color)
 vec3 standard_tone_mapping(vec3 color)
 {
     const float calibration = 1.590579;
-    return vec3(1.0) - exp2(-calibration * color);
+    vec3 mapped = vec3(1.0) - exp2(-calibration * color);
+    // Keep the shadow response in sync with graphics::resolve_display_color.
+    const float shadow_limit = 0.04;
+    float peak = max(mapped.r, max(mapped.g, mapped.b));
+    float t = sqrt(clamp(peak / shadow_limit, 0.0, 1.0));
+    float fade = 1.0 - t;
+    return mapped * (1.0 + 14.0 * t * fade * fade * fade);
 }
 
-void main()
+vec3 transform_foreground(vec3 color)
 {
-    vec4 linear_color = texture(u_linear_color_texture, v_texcoord);
-    vec3 sanitized = vec3(sanitize_component(linear_color.r),
-                          sanitize_component(linear_color.g),
-                          sanitize_component(linear_color.b));
-    vec3 exposed = sanitized * exp2(u_exposure_ev);
+    vec3 exposed = color * exp2(u_exposure_ev);
     vec3 display_linear = max(exposed, vec3(0.0));
     if (u_tone_mapping == 1) {
         display_linear = pbr_neutral_tone_mapping(exposed);
     } else if (u_tone_mapping == 2) {
         display_linear = standard_tone_mapping(exposed);
     }
-    fragment_color = vec4(linear_to_srgb(display_linear), clamp(linear_color.a, 0.0, 1.0));
+    return display_linear;
+}
+
+void main()
+{
+    vec4 sample_color = texture(u_linear_color_texture, v_texcoord);
+    vec3 color = vec3(sanitize_component(sample_color.r),
+                      sanitize_component(sample_color.g),
+                      sanitize_component(sample_color.b));
+    float coverage = clamp(sanitize_component(sample_color.a), 0.0, 1.0);
+    float background_weight = u_background_color.a * (1.0 - coverage);
+    float alpha = coverage + background_weight;
+    vec3 display_linear;
+    if (u_background_fixed) {
+        // HDR RGB already contains the background contribution. Remove it
+        // before transforming the foreground, then composite in display-linear
+        // space. This also handles BLEND edges without a gray/white halo.
+        vec3 foreground = coverage > 0.0
+            ? max((color - u_background_color.rgb * (1.0 - coverage)) / coverage, vec3(0.0))
+            : vec3(0.0);
+        vec3 premultiplied = transform_foreground(foreground) * coverage
+                           + u_background_color.rgb * background_weight;
+        display_linear = alpha > 0.0 ? premultiplied / alpha : vec3(0.0);
+    } else {
+        display_linear = transform_foreground(color);
+    }
+    fragment_color = vec4(linear_to_srgb(display_linear), clamp(alpha, 0.0, 1.0));
 }
 )glsl";
 

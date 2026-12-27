@@ -90,6 +90,12 @@ bool Storage::has_document() const noexcept
     return document_ != nullptr;
 }
 
+void Storage::release_decoded_image_pixels() noexcept
+{
+    if (document_)
+        document_->release_decoded_image_pixels();
+}
+
 Document Storage::release_document() noexcept
 {
     ELF3D_ASSERT(document_ != nullptr);
@@ -104,6 +110,7 @@ Result<void> Storage::set_document(Document&& document)
     document_mesh_primitives_.clear();
     document_mesh_primitives_.emplace_back();
     document_primitive_groups_.clear();
+    lightmapped_primitives_ = 0;
     document_entities_.clear();
     document_entities_.resize(replacement->node_count());
     document_ = std::move(replacement);
@@ -245,7 +252,7 @@ Result<void> Storage::set_local_transform(EntityId entity_id, const Transform& t
     EntityRecord& target = *record.value();
     target.local_transform = math::normalized_transform(transform);
     ELF3D_ASSERT(target.local_transform.has_value());
-    target.local_matrix = math::transform_matrix(*target.local_transform);
+    target.local_matrix = math::node_matrix(transform);
     const bool moved_model_spatial = invalidate_spatial_subtree(entity_id);
     increment_revision();
     if (moved_model_spatial) {
@@ -269,7 +276,7 @@ Result<Transform> Storage::local_transform(EntityId entity_id) const noexcept
     return *target.local_transform;
 }
 
-Result<void> Storage::set_local_matrix(EntityId entity_id, const Float4x4& matrix)
+Result<void> Storage::set_local_matrix(EntityId entity_id, const Double4x4& matrix)
 {
     Result<EntityRecord*> record = mutable_entity(entity_id);
     if (!record) {
@@ -288,15 +295,6 @@ Result<void> Storage::set_local_matrix(EntityId entity_id, const Float4x4& matri
         increment_model_spatial_revision();
     }
     return {};
-}
-
-Result<Float4x4> Storage::local_matrix(EntityId entity_id) const noexcept
-{
-    const Result<const EntityRecord*> record = entity(entity_id);
-    if (!record) {
-        return record.error();
-    }
-    return record.value()->local_matrix;
 }
 
 Result<void> Storage::set_entity_name(EntityId entity_id, std::string_view name)
@@ -440,6 +438,19 @@ Result<EntityId> Storage::create_model(MeshHandle mesh, MaterialHandle material)
     return entity_result.value();
 }
 
+void Storage::replace_model(EntityRecord& entity, ModelComponent&& model) noexcept
+{
+    if (entity.model)
+        lightmapped_primitives_ -= entity.model->lightmapped_primitives;
+    lightmapped_primitives_ += model.lightmapped_primitives;
+    entity.model = std::move(model);
+    entity.world_bounds_dirty = true;
+    increment_revision();
+    increment_render_content_revision();
+    increment_hierarchy_revision();
+    increment_model_spatial_revision();
+}
+
 Result<void> Storage::set_model_primitives(EntityId entity_id,
                                            std::span<const ModelPrimitiveBinding> primitives)
 {
@@ -466,12 +477,7 @@ Result<void> Storage::set_model_primitives(EntityId entity_id,
 
     ModelComponent model;
     model.primitives.assign(primitives.begin(), primitives.end());
-    record.value()->model = std::move(model);
-    record.value()->world_bounds_dirty = true;
-    increment_revision();
-    increment_render_content_revision();
-    increment_hierarchy_revision();
-    increment_model_spatial_revision();
+    replace_model(*record.value(), std::move(model));
     return {};
 }
 
@@ -496,22 +502,12 @@ Storage::set_model_document_primitives(EntityId entity_id,
     model.primitives.reserve(document_primitives.size());
     model.document_primitives.reserve(document_primitives.size());
     for (const PrimitiveId primitive : document_primitives) {
-        const auto meshes = document_mesh_handles(primitive);
-        if (!meshes) {
-            return meshes.error();
-        }
-        for (const MeshHandle mesh : meshes.value()) {
-            model.primitives.push_back(ModelPrimitiveBinding{mesh, MaterialHandle{}});
-            model.document_primitives.push_back(primitive);
-        }
+        const auto added = append_document_meshes(model, primitive);
+        if (!added)
+            return added.error();
     }
 
-    record.value()->model = std::move(model);
-    record.value()->world_bounds_dirty = true;
-    increment_revision();
-    increment_render_content_revision();
-    increment_hierarchy_revision();
-    increment_model_spatial_revision();
+    replace_model(*record.value(), std::move(model));
     return {};
 }
 
@@ -543,8 +539,9 @@ Result<Bounds3> Storage::document_mesh_bounds(MeshHandle mesh) const noexcept
     return document_mesh_primitives_[index].bounds;
 }
 
-Result<RuntimePrimitiveView>
-Storage::runtime_primitive(EntityId entity_id, std::uint32_t primitive_index) const noexcept
+Result<RuntimePrimitiveView> Storage::runtime_primitive(EntityId entity_id,
+                                                        std::uint32_t primitive_index,
+                                                        bool use_lightmap) const noexcept
 {
     const Result<const EntityRecord*> record_result = entity(entity_id);
     if (!record_result) {
@@ -567,7 +564,7 @@ Storage::runtime_primitive(EntityId entity_id, std::uint32_t primitive_index) co
         document_primitive = model->document_primitives[primitive_index];
     }
     if (document_primitive.is_valid()) {
-        return document_runtime_primitive(binding, document_primitive);
+        return document_runtime_primitive(binding, document_primitive, use_lightmap);
     }
 
     return compatibility_runtime_primitive(binding);
@@ -733,6 +730,8 @@ void Storage::destroy_subtree(EntityId entity_id) noexcept
 
         const std::size_t index =
             static_cast<std::size_t>(detail::SceneHandleAccess::value(leaf) - 1);
+        if (current.value()->model)
+            lightmapped_primitives_ -= current.value()->model->lightmapped_primitives;
         entities_[index].reset();
         if (leaf == entity_id) {
             return;

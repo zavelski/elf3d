@@ -45,6 +45,7 @@ Result<WriteSourceRecord> ExportSourceMetadata::image_source(std::size_t index) 
     result.height = image.height;
     result.format = image.format;
     result.mime = image.mime;
+    result.deferred_pixels = image.deferred_pixels;
     result.elements[0] = image.bytes[0];
     result.elements[1] = image.bytes[1];
     return result;
@@ -166,6 +167,7 @@ void ExportSourceMetadata::store_resource_record(const WriteSourceRecord& record
                                    record.format,
                                    record.mime,
                                    {record.elements[0], record.elements[1]},
+                                   record.deferred_pixels,
                                    {}};
         break;
     case WriteSourceObject::texture:

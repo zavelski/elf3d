@@ -1,6 +1,13 @@
 /out/
+/lib/linux/
 /build/
+# Retired path: keep legacy local data ignored if an old external workflow recreates it.
 /.local/
+# Durable machine-local history and user state; generated work belongs in out.
+/.internal/history/audits/
+/.internal/history/evidence/
+/.internal/user-state/
+/.internal/recovery/
 /.vs/
 /imgui.ini
 /.idea/

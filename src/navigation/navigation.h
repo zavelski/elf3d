@@ -66,7 +66,7 @@ class OrbitNavigationController final {
     };
 
     struct FitPreparation {
-        Float4x4 old_matrix;
+        Double4x4 old_matrix;
         PerspectiveCameraDescription old_description;
         Bounds3 bounds;
         Float3 direction;
@@ -78,6 +78,8 @@ class OrbitNavigationController final {
         interaction::ViewportInteractionFrame interaction;
         std::optional<Bounds3> visible_bounds;
         Float2 pointer_delta;
+        float keyboard_yaw = 0.0F;
+        float keyboard_pitch = 0.0F;
         float keyboard_forward = 0.0F;
         float keyboard_view_pan = 0.0F;
         float keyboard_world_vertical_pan = 0.0F;
@@ -88,7 +90,7 @@ class OrbitNavigationController final {
 
     [[nodiscard]] UpdateFrame make_update_frame(const NavigationUpdateRequest& request);
     void update_orbit_activation(const NavigationUpdateRequest& request, UpdateFrame& frame,
-                                 bool keyboard_translation_active) noexcept;
+                                 bool movement_down) noexcept;
     [[nodiscard]] Result<bool> apply_dolly(scene::Storage& scene, EntityId camera, float multiplier,
                                            std::optional<Bounds3> bounds);
     [[nodiscard]] Result<void> apply_wheel_navigation(scene::Storage& scene,

@@ -5,9 +5,12 @@
 #include <elf3d/model.h>
 
 #include "importer_internal.hpp"
+#include "json_document.h"
 
 #include <cgltf.h>
 
+#include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -386,14 +390,104 @@ extension_material_factors_are_finite(const ModelMaterialDescription& descriptio
            std::isfinite(description.alpha_cutoff);
 }
 
+void normalize_imported_base_color(MaterialBuildState& state)
+{
+    auto& color = state.description.base_color;
+    const Color4 normalized{std::clamp(color.red, 0.0F, 1.0F), std::clamp(color.green, 0.0F, 1.0F),
+                            std::clamp(color.blue, 0.0F, 1.0F),
+                            std::clamp(color.alpha, 0.0F, 1.0F)};
+    if (color == normalized)
+        return;
+    color = normalized;
+    add_diagnostic(state.import_state.diagnostics, ModelLoadDiagnosticCategory::material,
+                   ModelLoadDiagnosticCode::material_fallback,
+                   "Base-color factors outside [0,1] were clamped", state.context);
+}
+
 [[nodiscard]] bool material_factors_are_finite(const ModelMaterialDescription& description) noexcept
 {
     return base_material_factors_are_finite(description) &&
            extension_material_factors_are_finite(description);
 }
 
+[[nodiscard]] Result<TextureId> lightmap_texture(ImportState& state, const json::Document& data,
+                                                 std::size_t info)
+{
+    const auto index = json::member(data, info, "index");
+    if (!index)
+        return Error{ErrorCode::gltf_validation_failed, "Missing KHR_lightmap texture index"};
+    const auto id = json::unsigned_value(data, *index);
+    if (!id || id.value() >= state.data.textures_count)
+        return Error{ErrorCode::gltf_validation_failed, "Invalid KHR_lightmap texture index"};
+    return texture_for(state, &state.data.textures[id.value()]);
+}
+
+[[nodiscard]] Result<float> lightmap_intensity(const json::Document& data)
+{
+    const auto member = json::member(data, 0, "intensity");
+    if (!member)
+        return 1.0F;
+
+    const auto& value = data.values[*member];
+    float intensity = 0;
+    const auto end = value.token.data() + value.token.size();
+    const auto parsed = std::from_chars(value.token.data(), end, intensity);
+    if (value.kind != json::Kind::number || parsed.ec != std::errc{} || parsed.ptr != end ||
+        !std::isfinite(intensity) || intensity < 0)
+        return Error{ErrorCode::gltf_validation_failed, "Invalid KHR_lightmap intensity"};
+    return intensity;
+}
+
+[[nodiscard]] Result<ModelLightmapDescription> import_lightmap(ImportState& state,
+                                                               std::string_view text)
+{
+    const auto parsed = json::parse(text);
+    if (!parsed)
+        return parsed.error();
+
+    const auto& data = parsed.value();
+    const auto info = json::member(data, 0, "lightmapTexture");
+    if (!info || data.values[*info].kind != json::Kind::object)
+        return Error{ErrorCode::gltf_validation_failed, "Missing KHR_lightmap texture info"};
+    const auto texture = lightmap_texture(state, data, *info);
+    if (!texture)
+        return texture.error();
+
+    ModelLightmapDescription result;
+    if (const auto uv = json::member(data, *info, "texCoord")) {
+        const auto set = json::unsigned_value(data, *uv);
+        if (!set || set.value() >= maximum_texture_coordinate_sets)
+            return Error{ErrorCode::invalid_texcoord, "Unsupported KHR_lightmap texCoord"};
+        result.texcoord_set = static_cast<std::uint32_t>(set.value());
+    }
+    const auto intensity = lightmap_intensity(data);
+    if (!intensity)
+        return intensity.error();
+    result.texture = texture.value();
+    result.intensity = intensity.value();
+    return result;
+}
+
+[[nodiscard]] Result<void> apply_baked_lighting(MaterialBuildState& state)
+{
+    for (std::size_t index = 0; index < state.source.extensions_count; ++index) {
+        const auto& extension = state.source.extensions[index];
+        const std::string_view name = extension.name ? extension.name : "";
+        const std::string_view data = extension.data ? extension.data : "";
+        if (name == "KHR_lightmap") {
+            const auto map = import_lightmap(state.import_state, data);
+            if (!map)
+                return map.error();
+            state.description.lightmap = map.value();
+        }
+    }
+    return {};
+}
+
 [[nodiscard]] Result<MaterialId> store_material(MaterialBuildState& state)
 {
+    if (const auto lighting = apply_baked_lighting(state); !lighting)
+        return lighting.error();
     state.description.double_sided = state.source.double_sided != 0;
     const Result<MaterialId> created =
         state.import_state.builder.create_material(state.description);
@@ -435,6 +529,7 @@ extension_material_factors_are_finite(const ModelMaterialDescription& descriptio
         return Error{ErrorCode::scene_import_failed,
                      state.context + " contains a non-finite material factor"};
     }
+    normalize_imported_base_color(state);
     return store_material(state);
 }
 

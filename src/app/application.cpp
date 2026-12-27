@@ -144,7 +144,7 @@ struct OwnedGraphicsContextSnapshot final {
     return result;
 }
 
-[[nodiscard]] OwnedGraphicsContextSnapshot capture_graphics_context()
+[[nodiscard]] OwnedGraphicsContextSnapshot capture_graphics_context(const Engine& engine)
 {
     constexpr unsigned int shading_language_version_name = 0x8B8CU;
     constexpr unsigned int samples_name = 0x80A9U;
@@ -178,6 +178,7 @@ struct OwnedGraphicsContextSnapshot final {
     glGetIntegerv(samples_name, &snapshot.view.samples);
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &snapshot.view.maximum_texture_extent);
     snapshot.view.default_framebuffer_srgb = glIsEnabled(framebuffer_srgb_name) == GL_TRUE;
+    snapshot.view.viewport_uses_reversed_z = detail::EngineAccess::viewport_uses_reversed_z(engine);
     return snapshot;
 }
 
@@ -267,9 +268,11 @@ class ApplicationUiContext::Impl final {
         EntityId camera;
         std::optional<EntityHighlight> highlight;
         std::optional<SelectionHighlight> primitive_highlight;
+        std::optional<SelectionHighlight> entity_selection_highlight;
         std::vector<OverlayLineSegment> overlay_lines;
         std::vector<OverlayPointMarker> overlay_markers;
         RenderShadingMode shading_mode = RenderShadingMode::standard;
+        RenderStyleOptions style;
     };
 
     [[nodiscard]] Result<void> queue(Viewport& viewport, const Scene& scene, EntityId camera,
@@ -293,10 +296,12 @@ class ApplicationUiContext::Impl final {
         request.camera = camera;
         request.highlight = options.highlight;
         request.primitive_highlight = options.primitive_highlight;
+        request.entity_selection_highlight = options.entity_selection_highlight;
         request.overlay_lines.assign(options.overlay_lines.begin(), options.overlay_lines.end());
         request.overlay_markers.assign(options.overlay_markers.begin(),
                                        options.overlay_markers.end());
         request.shading_mode = options.shading_mode;
+        request.style = options.style;
         requests_.push_back(std::move(request));
         return {};
     }
@@ -311,9 +316,11 @@ class ApplicationUiContext::Impl final {
             ViewportRenderOptions options;
             options.highlight = request.highlight;
             options.primitive_highlight = request.primitive_highlight;
+            options.entity_selection_highlight = request.entity_selection_highlight;
             options.overlay_lines = request.overlay_lines;
             options.overlay_markers = request.overlay_markers;
             options.shading_mode = request.shading_mode;
+            options.style = request.style;
             const Result<void> rendered =
                 request.viewport->render(*request.scene, request.camera, options);
             if (!rendered) {
@@ -678,7 +685,7 @@ Result<int> run_application(const ApplicationOptions& options, Application& appl
         detail::EngineCreateOptions engine_options;
         engine_options.load_opengl_procedure = load_opengl_procedure;
         Result<std::unique_ptr<Engine>> engine_result =
-            detail::EngineAccess::create(engine_options);
+            detail::EngineAccess::create(engine_options, options.force_d24_depth_buffer);
         if (!engine_result) {
             return engine_result.error();
         }
@@ -694,7 +701,7 @@ Result<int> run_application(const ApplicationOptions& options, Application& appl
         std::unique_ptr<imgui::detail::ContextOwner> imgui_context =
             std::move(imgui_result).value();
 
-        OwnedGraphicsContextSnapshot graphics_context = capture_graphics_context();
+        OwnedGraphicsContextSnapshot graphics_context = capture_graphics_context(*engine);
 
         const app::detail::ApplicationRunnerResources resources{
             *window, *engine, *imgui_context, input_collector, graphics_context.view, application};

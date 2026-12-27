@@ -1,10 +1,14 @@
 #pragma once
 
+#include <elf3d/app/application.h>
+
 #include "viewer_assets.hpp"
 #include "viewer_browser.hpp"
 #include "viewer_components.hpp"
 #include "viewer_graphics.hpp"
 #include "viewer_workflow_execution.hpp"
+
+#include <optional>
 
 namespace elf3d::viewer {
 
@@ -44,6 +48,10 @@ struct ViewerAssembly {
 [[nodiscard]] ViewerCapabilitySnapshot viewer_capabilities(const ViewerAssembly& runtime) noexcept;
 [[nodiscard]] Result<void> initialize_viewer_engine(ViewerAssembly& runtime, Engine& engine);
 void begin_viewer_frame(ViewerAssembly& runtime) noexcept;
+void capture_frame_sample(ViewerAssembly& runtime, const ApplicationUpdateContext& context);
+void collect_viewer_shortcuts(ViewerAssembly& runtime, const InputSnapshot& input,
+                              const ViewerCapabilitySnapshot& capabilities,
+                              ViewerCommandDispatcher& commands);
 [[nodiscard]] Result<void> handle_file_dialog_result(ViewerAssembly& runtime,
                                                      const FileDialogResult& result);
 [[nodiscard]] ViewerCommandCompletion execute_viewer_save_request(ViewerAssembly& runtime,

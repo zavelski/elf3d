@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstring>
+#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -62,6 +63,25 @@ ModelWriteInputRequest WriteSdkAccess::encode(ExportFileRequest request,
     }
     return result;
 }
+namespace {
+[[nodiscard]] bool valid_request_kind(std::span<const std::uint64_t> fields)
+{
+    return fields[3] <= static_cast<std::uint64_t>(ExportFileInput::payload) &&
+           fields[4] < write_source_object_count && fields[9] == 0 && fields[10] == 0 &&
+           fields[11] == 0;
+}
+[[nodiscard]] bool valid_stream_fields(ExportFileInput input, std::span<const std::uint64_t> fields)
+{
+    switch (input) {
+    case ExportFileInput::record:
+        return fields[6] == 0 && fields[7] == 0 && fields[8] == 0;
+    case ExportFileInput::text:
+        return fields[6] <= static_cast<std::uint64_t>(WriteSourceText::required_extension);
+    default:
+        return fields[7] == 0 && fields[6] <= static_cast<std::uint64_t>(WriteSourceData::vertices);
+    }
+}
+} // namespace
 Result<ExportFileRequest> WriteSdkAccess::decode(ModelWriteInputRequest request,
                                                  const ModelWriteSource& source) noexcept
 {
@@ -69,12 +89,13 @@ Result<ExportFileRequest> WriteSdkAccess::decode(ModelWriteInputRequest request,
     if (f[0] != source.owner_domain_ || f[1] != source.owner_sequence_ || f[2] != source.revision_)
         return Error{ErrorCode::invalid_argument,
                      "Write input request belongs to another source or revision"};
-    if (f[3] > static_cast<std::uint64_t>(ExportFileInput::payload) ||
-        f[4] >= write_source_object_count)
+    if (!valid_request_kind(f))
         return Error{ErrorCode::invalid_argument,
                      "Write input request has an invalid kind or address"};
     ExportFileRequest result;
     result.input = static_cast<ExportFileInput>(f[3]);
+    if (!valid_stream_fields(result.input, f))
+        return Error{ErrorCode::invalid_argument, "Write input request has invalid stream fields"};
     const WriteSourceAddress address{static_cast<WriteSourceObject>(f[4]),
                                      static_cast<std::size_t>(f[5])};
     result.metadata.address = address;
@@ -110,6 +131,14 @@ Result<std::size_t> ModelWriteSource::read(DocumentView document, ModelWriteInpu
 {
     return detail::fatal_exception_boundary(
         [&] { return model::detail::WriteSdkAccess::read(*this, document, request, destination); });
+}
+Result<ModelWriteInputBatch>
+ModelWriteSource::read_window(DocumentView document, ModelWriteInputRequest request,
+                              std::span<std::byte> destination) const noexcept
+{
+    return detail::fatal_exception_boundary([&] {
+        return model::detail::WriteSdkAccess::read_window(*this, document, request, destination);
+    });
 }
 
 class ModelFileWriter::Impl {
@@ -158,12 +187,29 @@ Result<void> ModelFileWriter::provide(std::span<const std::byte> packet) noexcep
         return model::detail::WriteSdkAccess::provide(*impl_->writer, impl_->source, packet);
     });
 }
+Result<ModelWriteInputDisposition>
+ModelFileWriter::provide_window(std::span<const std::byte> packet) noexcept
+{
+    return detail::fatal_exception_boundary([&]() -> Result<ModelWriteInputDisposition> {
+        if (!impl_)
+            return Error{ErrorCode::invalid_argument, "File writer is empty"};
+        return model::detail::WriteSdkAccess::provide_window(*impl_->writer, impl_->source, packet);
+    });
+}
 Result<void> ModelFileWriter::reject_input(Error error) noexcept
 {
     if (!impl_ || impl_->writer->ready() || !impl_->writer->request())
         return Error{ErrorCode::invalid_argument, "File writer has no pending source input"};
     impl_->writer->reject_input(std::move(error));
     return {};
+}
+Result<std::span<const std::string_view>> ModelFileWriter::plan_replacements() noexcept
+{
+    return detail::fatal_exception_boundary([&]() -> Result<std::span<const std::string_view>> {
+        if (!impl_)
+            return Error{ErrorCode::invalid_argument, "File writer is empty"};
+        return impl_->writer->plan_replacements();
+    });
 }
 Result<void> ModelFileWriter::advance(const ModelWriteAdvanceOptions& options) noexcept
 {

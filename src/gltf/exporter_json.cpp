@@ -104,6 +104,8 @@ void add_object_extensions(std::vector<std::string_view>& destination, const Exp
         add_preserved_extensions_used(destination, value.metadata);
     }
     for (const MaterialView& value : document.materials) {
+        if (value.description.lightmap)
+            add_extension_used(destination, "KHR_lightmap");
         add_preserved_extensions_used(destination, value.metadata);
     }
     for (const ImageView& value : document.images) {
@@ -257,7 +259,7 @@ void append_node_matrix(std::string& output, const NodeView& node)
         if (index != 0U) {
             output.push_back(',');
         }
-        append_float(output, node.local_matrix.elements[index]);
+        append_matrix_element(output, node.local_matrix.elements[index]);
     }
     output.push_back(']');
 }

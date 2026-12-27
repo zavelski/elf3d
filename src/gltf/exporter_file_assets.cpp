@@ -10,7 +10,8 @@ namespace {
 [[nodiscard]] bool valid_material_textures(const ModelMaterialDescription& value,
                                            const ExportData& document)
 {
-    const std::array<TextureId, material_texture_slot_count> slots{
+    const std::array<TextureId, material_texture_slot_count + 1> slots{
+        value.lightmap ? value.lightmap->texture : TextureId{},
         value.base_color_texture,
         value.metallic_roughness_texture,
         value.normal_texture,

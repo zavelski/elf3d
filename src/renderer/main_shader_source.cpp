@@ -43,7 +43,8 @@ void main()
         ? vec4(tangent * inversesqrt(tangent_length_squared),
                a_tangent.w * u_orientation_sign)
         : vec4(1.0, 0.0, 0.0, 1.0);
-    gl_Position = u_projection * u_view * world_position;
+    precise vec4 eye_position = u_view * world_position;
+    gl_Position = u_projection * eye_position;
 }
 )glsl";
 
@@ -64,6 +65,7 @@ uniform mat3 u_normal_matrix;
 uniform mat4 u_view;
 uniform mat4 u_projection;
 uniform float u_transmission_factor;
+uniform float u_camera_near_plane;
 uniform float u_thickness_factor;
 uniform float u_attenuation_distance;
 uniform vec3 u_attenuation_color;
@@ -93,6 +95,8 @@ uniform float u_metallic_factor;
 uniform float u_roughness_factor;
 uniform vec3 u_emissive_factor;
 uniform float u_occlusion_strength;
+uniform int u_lightmap_mode;
+uniform float u_lightmap_intensity;
 uniform float u_normal_scale;
 uniform float u_ior;
 uniform float u_specular_factor;
@@ -128,6 +132,12 @@ uniform vec3 u_clipping_box_minimums[3];
 uniform vec3 u_clipping_box_maximums[3];
 
 layout(location = 0) out vec4 fragment_color;
+#ifdef ELF3D_SCREEN_SPACE_AO
+layout(location = 1) out vec4 fragment_diffuse;
+layout(location = 2) out float fragment_view_depth;
+#elif ELF3D_EXTENDED_MATERIALS
+layout(location = 0, index = 1) out vec4 fragment_destination_weight;
+#endif
 
 vec3 safe_normalize(vec3 value, vec3 fallback)
 {
@@ -300,6 +310,12 @@ vec3 ibl_specular_weight(float n_dot_v, float roughness, vec3 f0, vec3 f90,
     return single_scattering + multiple_scattering;
 }
 
+vec3 baked_irradiance()
+{
+    // Slot 3 carries the baked irradiance instead of authored AO.
+    return texture(u_occlusion_texture, mapped_uv(3)).rgb * u_lightmap_intensity;
+}
+
 void main()
 {
     vec3 geometric_normal = safe_normalize(v_world_normal, vec3(0.0,1.0,0.0));
@@ -336,10 +352,22 @@ void main()
     float roughness = clamp(u_roughness_factor * metallic_roughness.g, 0.045, 1.0);
 
     vec3 linear_color;
+#ifdef ELF3D_SCREEN_SPACE_AO
+    // Both perspective depth conventions use clip W = -eye.z.
+    fragment_view_depth = 1.0 / gl_FragCoord.w;
+    fragment_diffuse = vec4(0.0);
+#elif ELF3D_EXTENDED_MATERIALS
+    vec3 transmitted_destination = vec3(0.0);
+    float surface_weight = 1.0;
+#endif
+    bool baked_pbr = u_lightmap_mode == 3;
     if (u_unlit) {
         linear_color = max(base_color.rgb, vec3(0.0));
+    } else if (u_lightmap_mode == 1 || u_lightmap_mode == 2) {
+        vec3 diffuse = u_lightmap_mode == 2 ? vec3(1.0) : base_color.rgb;
+        linear_color = max(diffuse * baked_irradiance() / pi, vec3(0.0));
     } else {
-#if ELF3D_EXTENDED_MATERIALS
+#if ELF3D_EXTENDED_MATERIALS && !defined(ELF3D_SCREEN_SPACE_AO)
         float transmission = clamp(u_transmission_factor * (u_has_extension_textures[2] ? material_sample(u_transmission_texture,7).r : 1.0),0.0,1.0) * (1.0-metallic);
         float thickness = u_thickness_factor * (u_has_extension_textures[3] ? material_sample(u_thickness_texture,8).g : 1.0);
         if (transmission > 0.0 && thickness > 0.0 && !gl_FrontFacing) discard;
@@ -383,14 +411,16 @@ void main()
         vec3 specular = distribution * geometry_view * geometry_light * fresnel /
                         max(4.0 * n_dot_v * n_dot_l, 0.0001);
         vec3 diffuse = (1.0 - max(max(fresnel.r,fresnel.g),fresnel.b)) * (1.0 - metallic) * (1.0-transmission) * base_color.rgb / pi;
-        vec3 direct = (diffuse + specular) * u_light_color.rgb *
+        // The bake already contains the incident direct and indirect diffuse light.
+        // Keep only view-dependent environment reflections and material emission.
+        vec3 direct = baked_pbr ? vec3(0.0) : (diffuse + specular) * u_light_color.rgb *
                       u_diffuse_intensity * n_dot_l;
-        float occlusion = u_has_occlusion_texture
+        float occlusion = !baked_pbr && u_has_occlusion_texture
             ? mix(1.0, texture(u_occlusion_texture, mapped_uv(3)).r,
                   clamp(u_occlusion_strength, 0.0, 1.0))
             : 1.0;
-        vec3 irradiance = texture(u_diffuse_environment,
-                                  rotate_environment_direction(normal)).rgb;
+        vec3 irradiance = baked_pbr ? baked_irradiance() :
+            texture(u_diffuse_environment, rotate_environment_direction(normal)).rgb;
         vec3 environment_diffuse = irradiance * base_color.rgb / pi;
         vec3 reflection = reflect(-view_direction, normal);
         vec3 prefiltered = textureLod(u_specular_environment,
@@ -403,27 +433,27 @@ void main()
         vec3 indirect_diffuse_weight =
             vec3(1.0-max(max(environment_fresnel.r,environment_fresnel.g),environment_fresnel.b)) * (1.0-metallic) * (1.0-transmission);
         vec3 environment_specular = prefiltered * environment_fresnel;
-        vec3 indirect = (indirect_diffuse_weight * environment_diffuse + environment_specular) *
-                        u_environment_intensity * occlusion;
-        vec3 ambient = base_color.rgb * (1.0 - metallic) * (1.0-transmission) * u_ambient_intensity * occlusion;
+        vec3 diffuse_response = indirect_diffuse_weight * environment_diffuse;
+        vec3 indirect = baked_pbr
+            ? diffuse_response + environment_specular * u_environment_intensity
+            : (diffuse_response + environment_specular) * u_environment_intensity * occlusion;
+        vec3 ambient = baked_pbr ? vec3(0.0) :
+            base_color.rgb * (1.0 - metallic) * (1.0-transmission) * u_ambient_intensity * occlusion;
         vec3 emissive_sample = u_has_emissive_texture
             ? texture(u_emissive_texture, mapped_uv(4)).rgb : vec3(1.0);
         vec3 emissive = u_emissive_factor * emissive_sample;
         linear_color = max(direct + indirect + ambient + emissive, vec3(0.0));
-#if ELF3D_EXTENDED_MATERIALS
-        if (transmission > 0.0 && u_has_transmission_scene) {
-            vec2 scene_size = vec2(textureSize(u_transmission_scene,0));
-            vec2 screen_uv = gl_FragCoord.xy / scene_size;
-            vec3 ray = refract(-view_direction,normal,u_ior == 0.0 ? 0.0 : 1.0/max(u_ior,1.0));
-            float path = volume_path_from_local_metric(transpose(u_normal_matrix)*ray,transpose(mat3(u_model))*normal,thickness);
-            vec4 exit_clip = u_projection*u_view*vec4(v_world_position+ray*max(path,0.0),1.0);
-            vec2 exit_uv = exit_clip.xy/exit_clip.w*0.5+0.5;
-            if (path >= 0.0 && exit_clip.w > 0.0 && all(greaterThanEqual(exit_uv,vec2(0.0))) && all(lessThanEqual(exit_uv,vec2(1.0)))) screen_uv = exit_uv;
-            float lod = roughness*roughness*min(6.0,log2(max(scene_size.x,scene_size.y)));
-            vec3 background = textureLod(u_transmission_scene,screen_uv,lod).rgb;
-            vec3 view_fresnel = f0+(f90-f0)*pow(1.0-n_dot_v,5.0);
-            linear_color += background*base_color.rgb*volume_attenuation(u_attenuation_color,path,u_attenuation_distance)*(vec3(1.0)-view_fresnel)*transmission;
+#ifdef ELF3D_SCREEN_SPACE_AO
+        // Keep authored visibility separate so the composite can take the darker of the two.
+        if (!baked_pbr) {
+            vec3 indirect_diffuse = diffuse_response * u_environment_intensity
+                                  + base_color.rgb * (1.0 - metallic) * u_ambient_intensity;
+            fragment_diffuse = vec4(indirect_diffuse, occlusion);
         }
+#endif
+#if ELF3D_EXTENDED_MATERIALS
+        float coat_view_transmission = 1.0;
+        float coat_light_transmission = 1.0;
         if (u_clearcoat_factor > 0.0) {
             float coat = clamp(u_clearcoat_factor * (u_has_extension_textures[4] ? material_sample(u_clearcoat_texture,9).r : 1.0),0.0,1.0);
             if (coat > 0.0) {
@@ -436,17 +466,79 @@ void main()
                 float fh = 0.04+0.96*pow(1.0-h_dot_v,5.0);
                 float k = (coat_roughness+1.0)*(coat_roughness+1.0)/8.0;
                 float gv = cv/(cv*(1.0-k)+k), gl = cl/(cl*(1.0-k)+k);
-                vec3 coat_direct = ggx_distribution(ch,coat_roughness)*gv*gl*fh/max(4.0*cv*cl,0.0001)*u_light_color.rgb*u_diffuse_intensity*cl;
+                vec3 coat_direct = baked_pbr ? vec3(0.0) : ggx_distribution(ch,coat_roughness)*gv*gl*fh/max(4.0*cv*cl,0.0001)*u_light_color.rgb*u_diffuse_intensity*cl;
                 vec3 reflected = textureLod(u_specular_environment,rotate_environment_direction(reflect(-view_direction,coat_normal)),coat_roughness*7.0).rgb;
                 vec2 brdf = texture(u_environment_brdf_lut,vec2(cv,coat_roughness)).rg;
                 vec3 coat_environment = reflected*ibl_specular_weight(cv,coat_roughness,vec3(0.04),vec3(1.0),brdf)*u_environment_intensity*occlusion;
-                linear_color = (linear_color-direct)*(1.0-coat*fv) + direct*(1.0-coat*fv)*(1.0-coat*fl) + coat*(coat_direct+coat_environment);
+                coat_view_transmission = 1.0 - coat * fv;
+                coat_light_transmission = 1.0 - coat * fl;
+                linear_color = (linear_color-direct)*coat_view_transmission
+                    + direct*coat_view_transmission*coat_light_transmission
+                    + coat*(coat_direct+coat_environment);
+            }
+        }
+#ifdef ELF3D_SCREEN_SPACE_AO
+        fragment_diffuse.rgb *= coat_view_transmission;
+#else
+        if (transmission > 0.0) {
+            // Perspective clip w is positive eye depth in both depth conventions.
+            float fade = smoothstep(0.0, 0.03, 1.0 / gl_FragCoord.w - u_camera_near_plane);
+            float unfiltered = transmission * (1.0 - fade);
+            surface_weight = 1.0 - unfiltered;
+            transmitted_destination = vec3(unfiltered);
+            if (unfiltered > 0.0) {
+                vec3 diffuse_light = diffuse * u_light_color.rgb * u_diffuse_intensity * n_dot_l;
+                vec3 diffuse_environment = diffuse_response * u_environment_intensity * occlusion;
+                vec3 retained_diffuse = coat_view_transmission * (baked_pbr ? diffuse_response :
+                    diffuse_light * coat_light_transmission + diffuse_environment + ambient);
+                linear_color = mix(linear_color, retained_diffuse, unfiltered);
+            }
+            if (fade > 0.0) {
+                vec3 ray = refract(-view_direction, normal,
+                                   u_ior == 0.0 ? 0.0 : 1.0/max(u_ior,1.0));
+                float path = volume_path_from_local_metric(transpose(u_normal_matrix)*ray,
+                                                           transpose(mat3(u_model))*normal,thickness);
+                vec3 view_fresnel = f0 + (f90-f0)*pow(1.0-n_dot_v,5.0);
+                vec3 transmitted = fade * transmission * coat_view_transmission *
+                    clamp(base_color.rgb, 0.0, 1.0) * (vec3(1.0)-view_fresnel) *
+                    volume_attenuation(u_attenuation_color,path,u_attenuation_distance);
+                float optical_roughness = clamp(u_roughness_factor * metallic_roughness.g, 0.0, 1.0);
+                if (u_has_transmission_scene && optical_roughness > 0.0) {
+                    vec2 scene_size = vec2(textureSize(u_transmission_scene,0));
+                    float lod = optical_roughness*optical_roughness *
+                                min(6.0, log2(max(scene_size.x,scene_size.y)));
+                    // Integrate the live, composed pixel as level zero.
+                    float blur_weight = min(lod, 1.0);
+                    vec3 blurred = textureLod(u_transmission_scene,
+                                              gl_FragCoord.xy / scene_size, max(lod,1.0)).rgb;
+                    linear_color += transmitted * blur_weight * blurred;
+                    transmitted *= 1.0 - blur_weight;
+                }
+                transmitted_destination += transmitted;
             }
         }
 #endif
+#endif
     }
-    linear_color = mix(linear_color, u_highlight_color.rgb,
-                       clamp(u_highlight_strength, 0.0, 1.0));
+    // Preserve the full finite range of the half-float scene target.
+    if (u_lightmap_mode != 0)
+        linear_color = min(linear_color, vec3(65504.0));
+    float emphasis = clamp(u_highlight_strength, 0.0, 1.0);
+#ifdef ELF3D_SCREEN_SPACE_AO
+    fragment_diffuse.rgb *= 1.0 - emphasis;
+#elif ELF3D_EXTENDED_MATERIALS
+    if (!u_unlit && u_transmission_factor > 0.0) {
+        float authored_alpha = clamp(base_color.a, 0.0, 1.0);
+        float coverage = authored_alpha * surface_weight;
+        linear_color = mix(linear_color * authored_alpha, u_highlight_color.rgb * coverage, emphasis);
+        vec3 destination = vec3(1.0 - authored_alpha) + authored_alpha * transmitted_destination;
+        fragment_destination_weight = vec4(mix(destination, vec3(1.0-coverage), emphasis), 0.0);
+        base_color.a = coverage;
+    } else
+#endif
+    {
+        linear_color = mix(linear_color, u_highlight_color.rgb, emphasis);
+    }
 
     fragment_color = vec4(linear_color, base_color.a);
 }

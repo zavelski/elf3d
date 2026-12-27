@@ -8,6 +8,7 @@
 
 #include <cgltf.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -69,6 +70,36 @@ enum class TangentImportOutcome : std::uint8_t {
     return true;
 }
 
+[[nodiscard]] Result<std::vector<float>> unpack_tangents(const PrimitiveBuildState& state,
+                                                         const cgltf_accessor& accessor)
+{
+    const std::string context = state.context + " TANGENT";
+    if (accessor.count != state.position_accessor->count) {
+        return Error{ErrorCode::invalid_accessor, context + " count does not match POSITION"};
+    }
+    if (accessor.component_type == cgltf_component_type_r_32f) {
+        return unpack_float4(accessor, context);
+    }
+    if (!state.import_state.mesh_quantization || !accessor.normalized ||
+        (accessor.component_type != cgltf_component_type_r_8 &&
+         accessor.component_type != cgltf_component_type_r_16)) {
+        return Error{ErrorCode::invalid_accessor,
+                     context + " requires FLOAT or normalized BYTE/SHORT with required "
+                               "KHR_mesh_quantization"};
+    }
+
+    auto tangents = unpack_float4(accessor, context);
+    if (!tangents) {
+        return tangents.error();
+    }
+    // cgltf divides by the positive maximum. The most negative signed code
+    // also represents -1, including when it encodes the handedness in W.
+    for (float& component : tangents.value()) {
+        component = std::max(component, -1.0F);
+    }
+    return tangents;
+}
+
 [[nodiscard]] Result<TangentImportOutcome> import_authored_tangents(PrimitiveBuildState& state)
 {
     const cgltf_accessor* accessor =
@@ -76,14 +107,8 @@ enum class TangentImportOutcome : std::uint8_t {
     if (accessor == nullptr) {
         return TangentImportOutcome::missing;
     }
-    if (accessor->count != state.position_accessor->count ||
-        accessor->component_type != cgltf_component_type_r_32f) {
-        return Error{ErrorCode::invalid_accessor,
-                     state.context +
-                         " TANGENT must be a floating-point VEC4 matching POSITION count"};
-    }
 
-    Result<std::vector<float>> tangents = unpack_float4(*accessor, state.context + " TANGENT");
+    auto tangents = unpack_tangents(state, *accessor);
     if (!tangents) {
         return tangents.error();
     }
@@ -359,29 +384,6 @@ void generate_or_repair_normals(PrimitiveBuildState& state, NormalImportOutcome 
     return generate_normal_fallback(state, outcome.value());
 }
 
-[[nodiscard]] Result<void> diagnose_missing_normal_uv(PrimitiveBuildState& state)
-{
-    if (state.source.material == nullptr || state.source.material->unlit ||
-        state.source.material->normal_texture.texture == nullptr)
-        return {};
-
-    const auto mapping =
-        texture_mapping(state.source.material->normal_texture, state.context + " normal texture");
-    if (!mapping) {
-        return mapping.error();
-    }
-    if (!state.available_texcoords[mapping.value().texcoord_set]) {
-        add_diagnostic(state.import_state.diagnostics, ModelLoadDiagnosticCategory::geometry,
-                       ModelLoadDiagnosticCode::normal_map_fallback,
-                       "The normal texture UV set is unavailable; the texture is preserved but "
-                       "geometric normals will be used",
-                       state.context);
-        return {};
-    }
-
-    return {};
-}
-
 [[nodiscard]] Result<void> import_tangents(PrimitiveBuildState& state)
 {
     const Result<TangentImportOutcome> authored = import_authored_tangents(state);
@@ -397,7 +399,9 @@ void generate_or_repair_normals(PrimitiveBuildState& state, NormalImportOutcome 
             state.context);
     }
     state.data.indices = state.indices;
-    return diagnose_missing_normal_uv(state);
+    // Material import validates each texture mapping and reports a disabled
+    // normal slot when its UV set is absent. Do not duplicate that diagnostic.
+    return {};
 }
 
 [[nodiscard]] Result<void> account_converted_vertices(PrimitiveBuildState& state)

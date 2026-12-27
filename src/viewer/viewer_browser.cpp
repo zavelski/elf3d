@@ -14,7 +14,6 @@
 #include <filesystem>
 #include <limits>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -196,7 +195,7 @@ open_browser_file_candidate(const FileBrowserState& browser)
     candidate = absolute_path_no_throw(candidate);
 
     std::error_code error;
-    if (!supported_model_path(candidate) ||
+    if (!supported_model_path(candidate, browser.open_action) ||
         (!browser.asynchronous_directory &&
          (!std::filesystem::is_regular_file(candidate, error) || error))) {
         return std::nullopt;
@@ -415,10 +414,31 @@ void build_error(const FileBrowserState& browser)
     ImGui::PopStyleColor();
 }
 
+struct OpenDialogLabels {
+    const char* title;
+    const char* heading;
+    const char* files;
+    const char* hint;
+    const char* tooltip;
+    const char* type;
+    const char* button;
+};
+[[nodiscard]] OpenDialogLabels open_dialog_labels([[maybe_unused]] FileDialogAction action) noexcept
+{
+    return {"Open Model",
+            "GLTF 2.0 ASSET BROWSER",
+            "Folders and .gltf/.glb files",
+            "Select a .gltf or .glb model",
+            "Selected model file",
+            "glTF 2.0 Model (*.gltf, *.glb)",
+            "Open"};
+}
+
 [[nodiscard]] std::optional<std::string>
 build_open_browser_footer(FileBrowserState& browser, const FileBrowserFrameInput& input)
 {
     std::optional<std::string> requested_path;
+    const auto labels = open_dialog_labels(browser.open_action);
     const std::optional<std::filesystem::path> candidate = open_browser_file_candidate(browser);
     const bool can_open = candidate.has_value();
     const float button_width = 118.0F;
@@ -429,14 +449,14 @@ build_open_browser_footer(FileBrowserState& browser, const FileBrowserFrameInput
     ImGui::TextDisabled("File name");
     ImGui::SameLine(field_label_width);
     ImGui::SetNextItemWidth(-button_area_width - ImGui::GetStyle().ItemSpacing.x);
-    const bool open_from_enter = ImGui::InputTextWithHint(
-        "##OpenFilePath", "Select a .gltf or .glb model", browser.file_path.data(),
-        browser.file_path.size(), ImGuiInputTextFlags_EnterReturnsTrue);
-    tooltip("Selected model file");
+    const bool open_from_enter =
+        ImGui::InputTextWithHint("##OpenFilePath", labels.hint, browser.file_path.data(),
+                                 browser.file_path.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+    tooltip(labels.tooltip);
     ImGui::SameLine();
     ImGui::BeginDisabled(!can_open);
     push_primary_action_style();
-    if (ImGui::Button("Open", ImVec2{button_width, 0.0F}) || (open_from_enter && can_open)) {
+    if (ImGui::Button(labels.button, ImVec2{button_width, 0.0F}) || (open_from_enter && can_open)) {
         requested_path = path_to_utf8(*candidate);
         ImGui::CloseCurrentPopup();
     }
@@ -449,7 +469,7 @@ build_open_browser_footer(FileBrowserState& browser, const FileBrowserFrameInput
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("File type");
     ImGui::SameLine(field_label_width);
-    ImGui::TextUnformatted("glTF 2.0 Model (*.gltf, *.glb)");
+    ImGui::TextUnformatted(labels.type);
     if (input.escape_pressed && !browser.properties.has_value()) {
         ImGui::CloseCurrentPopup();
     }
@@ -461,9 +481,10 @@ build_open_modal(FileBrowserState& browser, const ViewerPreferencesState& prefer
                  const SceneSession& scene, const FileBrowserFrameInput& input,
                  ExternalEditorWorkflow& external_editor)
 {
+    const auto labels = open_dialog_labels(browser.open_action);
     if (browser.request_open_modal) {
         initialize_open_browser(browser, preferences, scene);
-        ImGui::OpenPopup("Open Model");
+        ImGui::OpenPopup(labels.title);
         browser.request_open_modal = false;
     }
 
@@ -475,12 +496,12 @@ build_open_modal(FileBrowserState& browser, const ViewerPreferencesState& prefer
     constexpr float maximum_dialog_size = std::numeric_limits<float>::max();
     ImGui::SetNextWindowSizeConstraints(ImVec2{820.0F, 540.0F},
                                         ImVec2{maximum_dialog_size, maximum_dialog_size});
-    if (ImGui::BeginPopupModal("Open Model", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+    if (ImGui::BeginPopupModal(labels.title, nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         refresh_file_browser_entries(browser);
 
-        ImGui::TextColored(ImVec4{0.455F, 0.725F, 0.900F, 1.00F}, "GLTF 2.0 ASSET BROWSER");
+        ImGui::TextColored(ImVec4{0.455F, 0.725F, 0.900F, 1.00F}, "%s", labels.heading);
         ImGui::SameLine();
-        ImGui::TextDisabled("Folders and .gltf/.glb files");
+        ImGui::TextDisabled("%s", labels.files);
         ImGui::Separator();
         build_open_browser_top_bar(browser);
         build_error(browser);
@@ -503,13 +524,13 @@ build_open_modal(FileBrowserState& browser, const ViewerPreferencesState& prefer
         const std::optional<std::filesystem::path> open_request =
             requests.open_file.has_value() ? requests.open_file : requests.activated_file;
         if (open_request.has_value()) {
-            result = FileDialogResult{FileDialogAction::open, path_to_utf8(*open_request)};
+            result = FileDialogResult{browser.open_action, path_to_utf8(*open_request)};
             ImGui::CloseCurrentPopup();
         }
         if (!result.has_value()) {
             std::optional<std::string> footer_request = build_open_browser_footer(browser, input);
             if (footer_request.has_value()) {
-                result = FileDialogResult{FileDialogAction::open, std::move(*footer_request)};
+                result = FileDialogResult{browser.open_action, std::move(*footer_request)};
             }
 
             build_file_properties_popup(browser, input);
@@ -517,7 +538,9 @@ build_open_modal(FileBrowserState& browser, const ViewerPreferencesState& prefer
         ImGui::EndPopup();
     }
 
-    browser.open_modal_active = ImGui::IsPopupOpen("Open Model");
+    browser.open_modal_active = ImGui::IsPopupOpen(labels.title);
+    if (!browser.open_modal_active)
+        browser.open_action = FileDialogAction::open;
     pop_professional_dialog_style();
     return result;
 }
@@ -526,8 +549,12 @@ build_open_modal(FileBrowserState& browser, const ViewerPreferencesState& prefer
 begin_save_browser_request(FileBrowserState& browser, const std::filesystem::path& candidate)
 {
     std::error_code error;
+    // The asynchronous writer knows the exact output set after image encoding.
+    if (browser.asynchronous_directory)
+        return candidate;
     if (std::filesystem::exists(candidate, error) && !error) {
         browser.pending_save_path = candidate;
+        browser.replace_confirmation_ready = false;
         ImGui::OpenPopup("Confirm Replace");
         return std::nullopt;
     }
@@ -574,31 +601,38 @@ build_save_browser_footer(FileBrowserState& browser)
 }
 
 [[nodiscard]] std::optional<std::filesystem::path>
-build_replace_confirmation(FileBrowserState& browser)
+build_replace_confirmation(FileBrowserState& browser, const FileBrowserFrameInput& input)
 {
     std::optional<std::filesystem::path> confirmed;
     ImGui::SetNextWindowSize(ImVec2{520.0F, 0.0F}, ImGuiCond_Appearing);
     if (ImGui::BeginPopupModal("Confirm Replace", nullptr,
                                ImGuiWindowFlags_AlwaysAutoResize |
                                    ImGuiWindowFlags_NoSavedSettings)) {
-        ImGui::TextUnformatted("A model with this name already exists.");
-        if (browser.pending_save_path.has_value()) {
+        if (browser.pending_save_path) {
+            ImGui::TextUnformatted("A model with this name already exists.");
             ImGui::TextWrapped("%s", path_to_utf8(*browser.pending_save_path).c_str());
+            ImGui::TextUnformatted("Replace it?");
         }
-        ImGui::TextUnformatted("Replace it?");
         ImGui::Separator();
         const float button_width = 118.0F;
+        // The gesture which selected the destination cannot also replace it.
+        ImGui::BeginDisabled(!browser.replace_confirmation_ready);
         push_primary_action_style();
         if (ImGui::Button("Replace", ImVec2{button_width, 0.0F})) {
             confirmed = browser.pending_save_path;
             ImGui::CloseCurrentPopup();
         }
         pop_primary_action_style();
+        ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2{button_width, 0.0F})) {
+        if (ImGui::Button("Cancel", ImVec2{button_width, 0.0F}) || input.escape_pressed) {
             browser.pending_save_path.reset();
             ImGui::CloseCurrentPopup();
         }
+        // A release frame still belongs to the opening gesture. Enable the
+        // button only for a subsequent frame and a new activation.
+        if (!ImGui::IsWindowAppearing() && !input.confirmation_down)
+            browser.replace_confirmation_ready = true;
         ImGui::EndPopup();
     }
     return confirmed;
@@ -640,7 +674,8 @@ build_save_browser_actions(FileBrowserState& browser, const BrowserFileRequests&
         build_file_properties_popup(browser, input);
     }
 
-    const std::optional<std::filesystem::path> replacement = build_replace_confirmation(browser);
+    const std::optional<std::filesystem::path> replacement =
+        build_replace_confirmation(browser, input);
     std::optional<std::filesystem::path> selected = replacement;
     if (!selected.has_value()) {
         selected = activated_save;

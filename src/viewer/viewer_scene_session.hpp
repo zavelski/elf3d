@@ -9,6 +9,12 @@
 
 namespace elf3d::viewer {
 
+struct ViewerViewpoint {
+    Double4x4 matrix;
+    PerspectiveCameraDescription projection;
+    bool needs_initial_fit = false;
+};
+
 struct SceneSession {
     std::unique_ptr<Scene> scene;
     EntityId camera;
@@ -35,6 +41,10 @@ struct SceneSession {
         return !source_path.empty();
     }
 };
+
+[[nodiscard]] Result<ViewerViewpoint> capture_viewer_viewpoint(const SceneSession& scene);
+[[nodiscard]] Result<void> restore_viewer_viewpoint(SceneSession& scene, Viewport& viewport,
+                                                    const ViewerViewpoint& viewpoint);
 
 [[nodiscard]] std::uint64_t document_instance_triangles(DocumentView document) noexcept;
 

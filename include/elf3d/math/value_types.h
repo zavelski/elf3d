@@ -2,6 +2,7 @@
 #define ELF3D_MATH_VALUE_TYPES_H
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace elf3d {
@@ -53,6 +54,21 @@ struct Float4x4 {
                                    0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F};
 
     bool operator==(const Float4x4&) const = default;
+};
+
+// Authoritative node transform, with the same layout convention as Float4x4.
+// Widening is lossless. Rendering requires a checked, one-way projection.
+struct Double4x4 {
+    std::array<double, 16> elements{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+
+    constexpr Double4x4() noexcept = default;
+    constexpr Double4x4(const Float4x4& source) noexcept
+    {
+        for (std::size_t index = 0; index < elements.size(); ++index)
+            elements[index] = source.elements[index];
+    }
+
+    bool operator==(const Double4x4&) const = default;
 };
 
 struct Bounds3 {

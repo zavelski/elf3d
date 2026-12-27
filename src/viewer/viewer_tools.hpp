@@ -117,6 +117,7 @@ class SelectionTool final {
     void clear_scene(SceneId scene) noexcept;
     [[nodiscard]] std::span<const Entry> entries() const noexcept;
     [[nodiscard]] std::size_t selected_count() const noexcept;
+    [[nodiscard]] std::uint64_t browser_revision() const noexcept;
     [[nodiscard]] BrowserSelectionDomain browser_domain() const noexcept;
     [[nodiscard]] std::span<const BrowserSelectionKey> browser_selection() const noexcept;
     [[nodiscard]] std::optional<BrowserSelectionKey> browser_primary() const noexcept;
@@ -129,7 +130,7 @@ class SelectionTool final {
     // Resolves resource keys through the shared index when selection or runtime
     // hierarchy changes. Merely switching browser tabs does not change scope.
     [[nodiscard]] Result<void>
-    resolve_browser_resources(Scene& scene, Viewport& viewport,
+    resolve_browser_selection(Scene& scene, Viewport& viewport,
                               const DocumentHierarchySnapshot& index) noexcept;
     [[nodiscard]] Result<void> set_selected_visibility(Scene& scene, Viewport& viewport,
                                                        bool visible) noexcept;
@@ -146,10 +147,15 @@ class SelectionTool final {
     [[nodiscard]] Result<void> apply_pick(Scene& scene, Viewport& viewport,
                                           const std::optional<PickHit>& hit,
                                           bool additive) noexcept;
+    void advance_browser_revision() noexcept;
+    void commit_browser_keys(std::vector<BrowserSelectionKey> keys,
+                             std::optional<BrowserSelectionKey> primary);
     void refresh_browser_projection(Scene& scene);
+    [[nodiscard]] Result<void> resolve_object_feedback(Scene& scene, Viewport& viewport);
     SceneId scene_;
     std::uint64_t hierarchy_revision_ = 0;
     std::vector<Entry> entries_;
+    std::uint64_t browser_revision_ = 0;
     BrowserSelectionDomain browser_domain_ = BrowserSelectionDomain::objects;
     std::vector<BrowserSelectionKey> browser_selection_;
     std::optional<BrowserSelectionKey> browser_primary_;
@@ -160,14 +166,14 @@ class SelectionTool final {
     std::uint64_t resource_feedback_hierarchy_ = 0;
 };
 
-struct ToolUpdateContext {
-    Scene& scene;
-    Viewport& viewport;
+// Owned normalized input for one update; Scene and Viewport are call parameters.
+struct ToolUpdateInput {
     EntityId camera;
-    const InteractionRegionInput& input;
+    InteractionRegionInput input;
     InputModifiers modifiers;
     bool navigation_captured = false;
     bool selection_changes_allowed = true;
+    bool camera_moved = false;
 };
 
 struct MeasurementOverlay {
@@ -262,7 +268,8 @@ class ToolCoordinator final {
     void activate(ViewerTool tool) noexcept;
     void cancel() noexcept;
     void clear_scene(SceneId scene) noexcept;
-    [[nodiscard]] Result<void> update(const ToolUpdateContext& context) noexcept;
+    [[nodiscard]] Result<void> update(Scene& scene, Viewport& viewport,
+                                      const ToolUpdateInput& context) noexcept;
 
     [[nodiscard]] MeasurementTool& measurement() noexcept;
     [[nodiscard]] const MeasurementTool& measurement() const noexcept;
@@ -270,10 +277,13 @@ class ToolCoordinator final {
     [[nodiscard]] const SelectionTool& selection() const noexcept;
 
   private:
-    [[nodiscard]] Result<void> handle_primary_release(const ToolUpdateContext& context) noexcept;
-    [[nodiscard]] Result<void> apply_primary_hit(const ToolUpdateContext& context,
+    [[nodiscard]] Result<void> handle_primary_release(Scene& scene, Viewport& viewport,
+                                                      const ToolUpdateInput& context) noexcept;
+    [[nodiscard]] Result<void> apply_primary_hit(Scene& scene, Viewport& viewport,
+                                                 const ToolUpdateInput& context,
                                                  const PickHit& hit) noexcept;
-    [[nodiscard]] Result<void> update_measurement_preview(const ToolUpdateContext& context,
+    [[nodiscard]] Result<void> update_measurement_preview(Scene& scene, Viewport& viewport,
+                                                          const ToolUpdateInput& context,
                                                           bool primary_down) noexcept;
 
     ViewerTool active_tool_ = ViewerTool::selection;

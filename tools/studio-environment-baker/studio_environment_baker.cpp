@@ -9,7 +9,9 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -319,16 +321,59 @@ template <typename Radiance>
     return multiply(accumulated, 1.0F / total_weight);
 }
 
-[[nodiscard]] StudioEnergyCalibration calibrate_studio_energy() noexcept
-{
-    const Vector3 legacy_mean = solid_angle_weighted_mean(legacy_environment_radiance);
-    const Vector3 unscaled_mean = solid_angle_weighted_mean(unscaled_environment_radiance);
-    return {legacy_mean, unscaled_mean, divide(legacy_mean, unscaled_mean)};
-}
+struct RadiancePanorama final {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::vector<float> pixels;
 
-[[nodiscard]] Vector3 environment_radiance(Vector3 direction, Vector3 calibration) noexcept
+    [[nodiscard]] Vector3 texel(std::uint32_t x, std::uint32_t y) const noexcept
+    {
+        const auto offset = (static_cast<std::size_t>(y) * width + x) * 3;
+        return {pixels[offset], pixels[offset + 1], pixels[offset + 2]};
+    }
+
+    [[nodiscard]] Vector3 sample(Vector3 direction) const noexcept
+    {
+        const float u = std::atan2(direction.x, direction.z) / (2.0F * pi) + 0.5F;
+        const float v = std::asin(std::clamp(direction.y, -1.0F, 1.0F)) / pi + 0.5F;
+        const float x = u * static_cast<float>(width) + static_cast<float>(width) - 0.5F;
+        const float y =
+            std::clamp(v * static_cast<float>(height) - 0.5F, 0.0F, static_cast<float>(height - 1));
+        const auto column = static_cast<std::uint32_t>(x);
+        const auto row = static_cast<std::uint32_t>(y);
+        const auto left = column % width;
+        const auto right = (left + 1) % width;
+        const auto upper = std::min(row + 1, height - 1);
+        const float fraction = x - static_cast<float>(column);
+        return mix(mix(texel(left, row), texel(right, row), fraction),
+                   mix(texel(left, upper), texel(right, upper), fraction),
+                   y - static_cast<float>(row));
+    }
+};
+
+[[nodiscard]] std::optional<RadiancePanorama>
+read_radiance_panorama(const std::filesystem::path& path)
 {
-    return multiply(unscaled_environment_radiance(direction), calibration);
+    static_assert(std::endian::native == std::endian::little && sizeof(float) == 4);
+    std::ifstream stream{path, std::ios::binary};
+    RadiancePanorama panorama;
+    std::string magic;
+    float scale = 0;
+    stream >> magic >> panorama.width >> panorama.height >> scale;
+    if (!stream || magic != "PF" || scale != -1.0F || panorama.height < 2 ||
+        panorama.height > 2048 || panorama.width != 2 * panorama.height || stream.get() != '\n') {
+        return std::nullopt;
+    }
+    panorama.pixels.resize(static_cast<std::size_t>(panorama.width) * panorama.height * 3);
+    const auto byte_count = static_cast<std::streamsize>(panorama.pixels.size() * sizeof(float));
+    stream.read(reinterpret_cast<char*>(panorama.pixels.data()), byte_count);
+    if (!stream || stream.peek() != std::char_traits<char>::eof() ||
+        !std::all_of(panorama.pixels.begin(), panorama.pixels.end(), [](float value) {
+            return std::isfinite(value) && value >= 0 && value <= 256;
+        })) {
+        return std::nullopt;
+    }
+    return panorama;
 }
 
 [[nodiscard]] std::uint16_t float_to_half(float value) noexcept
@@ -368,7 +413,8 @@ void append_half_color(std::vector<std::uint16_t>& pixels, Vector3 color)
     pixels.push_back(float_to_half(1.0F));
 }
 
-[[nodiscard]] CubeMipPixels generate_diffuse_irradiance(Vector3 calibration)
+template <typename Radiance>
+[[nodiscard]] CubeMipPixels generate_diffuse_irradiance(const Radiance& radiance)
 {
     CubeMipPixels mip;
     mip.extent = diffuse_extent;
@@ -383,7 +429,7 @@ void append_half_color(std::vector<std::uint16_t>& pixels, Vector3 color)
                      sample_index < environment_integration_sample_count; ++sample_index) {
                     const Vector3 direction = cosine_hemisphere(
                         hammersley(sample_index, environment_integration_sample_count), normal);
-                    accumulated = add(accumulated, environment_radiance(direction, calibration));
+                    accumulated = add(accumulated, radiance(direction));
                 }
                 append_half_color(pixels,
                                   multiply(accumulated, pi / environment_integration_sample_count));
@@ -393,8 +439,9 @@ void append_half_color(std::vector<std::uint16_t>& pixels, Vector3 color)
     return mip;
 }
 
+template <typename Radiance>
 [[nodiscard]] Vector3 filtered_specular_radiance(const Vector3& reflection, float roughness,
-                                                 Vector3 calibration) noexcept
+                                                 const Radiance& radiance) noexcept
 {
     Vector3 accumulated;
     float total_weight = 0.0F;
@@ -406,15 +453,15 @@ void append_half_color(std::vector<std::uint16_t>& pixels, Vector3 color)
             subtract(multiply(half_vector, 2.0F * dot(reflection, half_vector)), reflection));
         const float weight = std::max(dot(reflection, light), 0.0F);
         if (weight > 0.0F) {
-            accumulated =
-                add(accumulated, multiply(environment_radiance(light, calibration), weight));
+            accumulated = add(accumulated, multiply(radiance(light), weight));
             total_weight += weight;
         }
     }
     return multiply(accumulated, 1.0F / std::max(total_weight, 0.001F));
 }
 
-[[nodiscard]] CubeMipPixels generate_specular_mip(std::uint32_t level, Vector3 calibration)
+template <typename Radiance>
+[[nodiscard]] CubeMipPixels generate_specular_mip(std::uint32_t level, const Radiance& radiance)
 {
     CubeMipPixels mip;
     mip.extent = std::max(specular_extent >> level, 1U);
@@ -426,11 +473,11 @@ void append_half_color(std::vector<std::uint16_t>& pixels, Vector3 color)
             for (std::uint32_t x = 0; x < mip.extent; ++x) {
                 const Vector3 reflection = cube_direction(face, x, y, mip.extent);
                 if (level == 0) {
-                    append_half_color(pixels, environment_radiance(reflection, calibration));
+                    append_half_color(pixels, radiance(reflection));
                     continue;
                 }
                 append_half_color(pixels,
-                                  filtered_specular_radiance(reflection, roughness, calibration));
+                                  filtered_specular_radiance(reflection, roughness, radiance));
             }
         }
     }
@@ -530,9 +577,17 @@ struct BakeResult final {
     return value;
 }
 
-[[nodiscard]] BakeResult bake_resource()
+template <typename Radiance> [[nodiscard]] BakeResult bake_resource(const Radiance& radiance)
 {
-    const StudioEnergyCalibration calibration = calibrate_studio_energy();
+    const Vector3 legacy_mean = solid_angle_weighted_mean(legacy_environment_radiance);
+    const Vector3 unscaled_mean = solid_angle_weighted_mean(radiance);
+    if (std::min({unscaled_mean.x, unscaled_mean.y, unscaled_mean.z}) < 0.001F)
+        return {};
+    const StudioEnergyCalibration calibration{legacy_mean, unscaled_mean,
+                                              divide(legacy_mean, unscaled_mean)};
+    const auto calibrated_radiance = [&](Vector3 direction) noexcept {
+        return multiply(radiance(direction), calibration.scale);
+    };
     const Vector3 calibrated_mean = multiply(calibration.unscaled_mean, calibration.scale);
     const auto energy_is_calibrated = [](float calibrated, float legacy) noexcept {
         return std::abs(calibrated - legacy) <= maximum_energy_error * legacy;
@@ -543,10 +598,10 @@ struct BakeResult final {
         return {};
     }
 
-    const CubeMipPixels diffuse = generate_diffuse_irradiance(calibration.scale);
+    const CubeMipPixels diffuse = generate_diffuse_irradiance(calibrated_radiance);
     std::array<CubeMipPixels, specular_mip_count> specular;
     for (std::uint32_t level = 0; level < specular_mip_count; ++level) {
-        specular[level] = generate_specular_mip(level, calibration.scale);
+        specular[level] = generate_specular_mip(level, calibrated_radiance);
     }
 
     const std::vector<std::uint16_t> brdf = generate_brdf_lut();
@@ -631,12 +686,13 @@ struct BakeResult final {
 
 void print_usage()
 {
-    std::cerr << "Usage: elf3d_studio_environment_baker --output <path> | --verify <path>\n";
+    std::cerr << "Usage: elf3d_studio_environment_baker "
+                 "(--output | --verify) <path> [--panorama <linear RGB PFM>]\n";
 }
 
 void print_calibration(const StudioEnergyCalibration& calibration)
 {
-    std::cout << "Studio energy legacy_mean=" << calibration.legacy_mean.x << ','
+    std::cout << "Environment energy legacy_mean=" << calibration.legacy_mean.x << ','
               << calibration.legacy_mean.y << ',' << calibration.legacy_mean.z
               << " unscaled_mean=" << calibration.unscaled_mean.x << ','
               << calibration.unscaled_mean.y << ',' << calibration.unscaled_mean.z
@@ -648,15 +704,31 @@ void print_calibration(const StudioEnergyCalibration& calibration)
 
 int main(int argument_count, char** arguments)
 {
-    if (argument_count != 3) {
+    if (argument_count != 3 && argument_count != 5) {
         print_usage();
         return 2;
     }
 
     const std::string_view operation = arguments[1];
-    const std::filesystem::path path = arguments[2];
+    if ((operation != "--output" && operation != "--verify") ||
+        (argument_count == 5 && std::string_view{arguments[3]} != "--panorama")) {
+        print_usage();
+        return 2;
+    }
     try {
-        BakeResult bake = bake_resource();
+        const std::filesystem::path path = arguments[2];
+        std::optional<RadiancePanorama> panorama;
+        if (argument_count == 5) {
+            panorama = read_radiance_panorama(arguments[4]);
+            if (!panorama) {
+                std::cerr << "Could not read the linear RGB PFM panorama\n";
+                return 8;
+            }
+        }
+        const auto bake = panorama ? bake_resource([&](Vector3 direction) noexcept {
+            return panorama->sample(direction);
+        })
+                                   : bake_resource(unscaled_environment_radiance);
         if (bake.resource.size() != resource_header_bytes + expected_payload_bytes) {
             std::cerr << "Studio environment bake produced an invalid byte count\n";
             return 3;

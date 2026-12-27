@@ -42,10 +42,26 @@ enum class GraphicsPreparationPhase : std::uint8_t {
     shader_fragment_compile,
     shader_link,
     shader_bindings,
-    ready
+    ready,
+    shader_geometry_compile
 };
 enum class EnvironmentTextureKind : std::uint8_t { diffuse, specular, brdf_lut };
-enum class ShaderPipelineKind : std::uint8_t { core, extended, picking, overlay, display_resolve };
+enum class ShaderPipelineKind : std::uint8_t {
+    core,
+    extended,
+    picking,
+    overlay,
+    display_resolve,
+    inspection,
+    inspection_edges,
+    core_edges,
+    extended_edges,
+    core_ao,
+    extended_ao,
+    core_edges_ao,
+    extended_edges_ao,
+    ambient_occlusion
+};
 enum class ShaderPreparationPhase : std::uint8_t {
     vertex_object,
     vertex_source,
@@ -73,7 +89,13 @@ enum class ShaderPreparationPhase : std::uint8_t {
     vertex_buffer,
     vertex_attributes,
     interface_validation,
-    object_retirement
+    object_retirement,
+    geometry_object,
+    geometry_source,
+    geometry_compile,
+    geometry_status,
+    attach_geometry,
+    release_geometry
 };
 
 // Diagnostic context for a failed unit. The original Error still comes from
@@ -108,6 +130,9 @@ struct SceneGraphicsPreparationStatus {
     bool pipelines_ready = false;
     bool auxiliary_graphics_ready = false;
     std::optional<GraphicsPreparationFailure> failure;
+    // Absolute baked exposure in EV, available at ready for nonzero lightmaps.
+    // Advisory only. The caller chooses whether to apply it.
+    std::optional<float> suggested_lightmap_exposure_ev;
 };
 struct GraphicsPreparationActivity {
     std::uint32_t work_units = 0;

@@ -221,16 +221,16 @@ void reconcile_extensions(Document& document)
 
 namespace {
 
-[[nodiscard]] bool orthonormal_basis(const std::array<float, 16>& matrix) noexcept
+[[nodiscard]] bool orthonormal_basis(const std::array<double, 16>& matrix) noexcept
 {
-    if (matrix[3] != 0.0F || matrix[7] != 0.0F || matrix[11] != 0.0F || matrix[15] != 1.0F) {
+    if (matrix[3] != 0.0 || matrix[7] != 0.0 || matrix[11] != 0.0 || matrix[15] != 1.0) {
         return false;
     }
     for (std::size_t left = 0; left < 3U; ++left) {
         for (std::size_t right = left; right < 3U; ++right) {
             double dot = 0;
             for (std::size_t row = 0; row < 3U; ++row) {
-                dot += static_cast<double>(matrix[left * 4U + row]) * matrix[right * 4U + row];
+                dot += matrix[left * 4U + row] * matrix[right * 4U + row];
             }
             const double expected = left == right ? 1.0 : 0.0;
             if (std::abs(dot - expected) > 1.0e-6) {
@@ -241,14 +241,14 @@ namespace {
     return true;
 }
 
-[[nodiscard]] std::optional<std::array<float, 16>> matrix_value(const Document& document,
-                                                                std::size_t value) noexcept
+[[nodiscard]] std::optional<std::array<double, 16>> matrix_value(const Document& document,
+                                                                 std::size_t value) noexcept
 {
     const Value& array = document.values[value];
     if (array.kind != Kind::array || array.children.size() != 16U) {
         return std::nullopt;
     }
-    std::array<float, 16> matrix{};
+    std::array<double, 16> matrix{};
     for (std::size_t index = 0; index < matrix.size(); ++index) {
         const Value& number = document.values[array.children[index]];
         const auto parsed = std::from_chars(
@@ -262,13 +262,13 @@ namespace {
     return matrix;
 }
 
-[[nodiscard]] std::array<float, 16> rounded_basis(std::array<float, 16> candidate) noexcept
+[[nodiscard]] std::array<double, 16> rounded_basis(std::array<double, 16> candidate) noexcept
 {
     for (std::size_t column_index = 0; column_index < 3U; ++column_index) {
         for (std::size_t row = 0; row < 3U; ++row) {
-            float& component = candidate[column_index * 4U + row];
-            const float nearest = std::round(component);
-            if (std::abs(component - nearest) <= 1.0e-7F) {
+            double& component = candidate[column_index * 4U + row];
+            const double nearest = std::round(component);
+            if (std::abs(component - nearest) <= 1.0e-7) {
                 component = nearest;
             }
         }
@@ -277,7 +277,7 @@ namespace {
 }
 
 [[nodiscard]] bool clean_matrix(Document& document, std::size_t value,
-                                const std::array<float, 16>& matrix)
+                                const std::array<double, 16>& matrix)
 {
     const auto candidate = rounded_basis(matrix);
     if (candidate == matrix || !orthonormal_basis(candidate)) {
@@ -288,7 +288,7 @@ namespace {
             continue;
         }
         std::string token;
-        exporter_detail::append_float(token, candidate[index]);
+        exporter_detail::append_matrix_element(token, candidate[index]);
         document.values[document.values[value].children[index]].token = std::move(token);
     }
     return true;

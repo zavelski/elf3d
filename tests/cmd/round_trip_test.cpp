@@ -32,7 +32,7 @@ namespace {
                       second.indices.end());
 }
 
-[[nodiscard]] elf3d::Float4x4 expected_matrix(elf3d::NodeView node, bool zero)
+[[nodiscard]] elf3d::Double4x4 expected_matrix(elf3d::NodeView node, bool zero)
 {
     auto expected = node.local_matrix;
     if (!zero && !node.parent.has_value()) {
@@ -47,10 +47,10 @@ namespace {
     return expected;
 }
 
-[[nodiscard]] bool near_matrix(elf3d::Float4x4 first, elf3d::Float4x4 second)
+[[nodiscard]] bool near_matrix(elf3d::Double4x4 first, elf3d::Double4x4 second)
 {
     return std::equal(first.elements.begin(), first.elements.end(), second.elements.begin(),
-                      [](float a, float b) { return std::abs(a - b) < 0.0001F; });
+                      [](double a, double b) { return std::abs(a - b) < 1e-7; });
 }
 
 [[nodiscard]] int verify_nodes(const elf3d::Document& source, const elf3d::Document& result,

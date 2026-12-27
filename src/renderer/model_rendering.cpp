@@ -1,11 +1,16 @@
+#include "renderer_cache.hpp"
 #include "renderer_detail.h"
 
 #include <renderer/renderer.h>
 
+#include <elf3d/core/assert.h>
 #include <elf3d/rendering.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <graphics/graphics.h>
+#include <limits>
 #include <scene/scene.h>
 #include <vector>
 
@@ -150,6 +155,47 @@ MaterialDescription runtime_material_description(const scene::RuntimeMaterialVie
             runtime_texture_mapping(source.clearcoat_normal_texture_mapping);
     }
     return target;
+}
+
+void configure_lightmap_draw(const EnvironmentLighting& lighting, float authored_scale,
+                             graphics::DrawIndexedDescription& draw) noexcept
+{
+    // Keep display exposure global. Scale only the baked term in linear HDR.
+    const double multiplier =
+        lighting.lightmap_intensity * std::exp2(static_cast<double>(lighting.lightmap_exposure_ev));
+    constexpr double limit = std::numeric_limits<float>::max();
+    draw.lightmap_intensity = static_cast<float>(std::min(authored_scale * multiplier, limit));
+    draw.lightmap_mode = lighting.lightmap_mode;
+}
+
+Result<void> Renderer::bind_baked_pbr(const scene::Storage& scene, const RenderItem& item,
+                                      RenderPass& pass, PreparedDraw& prepared)
+{
+    if (!item.baked_pbr || pass.request.options.shading_mode != RenderShadingMode::standard)
+        return {};
+
+    // Use the ordinary packet for optical classification and all PBR bindings.
+    // Copy only the irradiance binding from the prepared baked packet, keeping
+    // both cached versions immutable when different viewports share a scene.
+    RenderItem baked = item;
+    baked.lightmapped = true;
+    const auto index = cached_draw_packet_index(scene, baked, pass.statistics);
+    if (!index)
+        return index.error();
+    const auto& packet = draw_packet(scene, baked, index.value());
+    constexpr auto slot = static_cast<std::size_t>(MaterialTextureSlot::occlusion);
+    ELF3D_ASSERT(packet.lightmap_intensity && packet.has_textures[slot]);
+    prepared.has_textures[slot] = true;
+    prepared.texture_indices[slot] = packet.texture_indices[slot];
+    prepared.image_indices[slot] = packet.image_indices[slot];
+    prepared.document_images[slot] = packet.document_images[slot];
+
+    auto& draw = prepared.description;
+    draw.texture_mappings[slot] = packet.material.occlusion_texture_mapping;
+    configure_lightmap_draw(pass.request.environment_lighting, *packet.lightmap_intensity, draw);
+    // Auto and explicit Baked PBR use the same shader on every mapped surface.
+    draw.lightmap_mode = LightmapMode::baked_pbr;
+    return {};
 }
 
 } // namespace elf3d::renderer

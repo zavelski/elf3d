@@ -52,9 +52,10 @@ namespace elf3d::viewer {
     return value;
 }
 
-[[nodiscard]] bool supported_model_path(const std::filesystem::path& path)
+[[nodiscard]] bool supported_model_path(const std::filesystem::path& path,
+                                        [[maybe_unused]] FileDialogAction action)
 {
-    const std::string extension = lowercase_ascii(path.extension().string());
+    const std::string extension = lowercase_ascii(path_to_utf8(path.extension()));
     return extension == ".gltf" || extension == ".glb";
 }
 

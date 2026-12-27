@@ -53,6 +53,7 @@ namespace {
     result.height = image.height;
     result.format = image.format;
     result.mime = image.source_mime_type;
+    result.deferred_pixels = image.deferred_opaque.has_value();
     result.elements[0] = image.pixels.size();
     result.elements[1] = image.source_bytes.size();
     return result;

@@ -1,10 +1,26 @@
 #include <elf3d/model.h>
+#include <elf3d/model_write.h>
 
 #include <cstddef>
+#include <optional>
 #include <string_view>
 #include <utility>
 
 namespace elf3d_examples {
+
+// Use in the no-input branch of a writer loop for a create-only export.
+// Keep driving to ready() and check take_outcome() for cancellation or errors.
+// The same call assigns free names to external resources of a new model.
+[[nodiscard]] elf3d::Result<void>
+advance_create_only_export(elf3d::ModelFileWriter& writer) noexcept
+{
+    if (writer.progress().phase == elf3d::ModelWritePhase::json) {
+        const auto existing = writer.plan_replacements();
+        if (!existing || !existing.value().empty())
+            return writer.advance({.cancel_requested = true});
+    }
+    return writer.advance();
+}
 
 // Capture alongside the ID and Document revision. This is a current source
 // table position; a compact output file may use different indices.
@@ -21,6 +37,17 @@ namespace elf3d_examples {
 inspect_document_tables(const elf3d::Document& document) noexcept
 {
     return document.hierarchy_snapshot();
+}
+
+// A material lightmap carries the Document-scoped texture ID, UV set and
+// intensity. Resolve the ID against that same Document, even after reimport.
+[[nodiscard]] elf3d::Result<std::optional<elf3d::ModelLightmapDescription>>
+material_lightmap(elf3d::DocumentView document, elf3d::MaterialId id) noexcept
+{
+    const auto material = document.material(id);
+    if (!material)
+        return material.error();
+    return material.value().description.lightmap;
 }
 
 // An editor also retains supported resources and nodes outside authored scenes.

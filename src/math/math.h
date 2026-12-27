@@ -9,6 +9,8 @@
 
 namespace elf3d::math {
 
+enum class DepthConvention { forward, reversed };
+
 using Matrix3x3 = std::array<float, 9>;
 
 struct ViewportProjection {
@@ -37,14 +39,21 @@ struct ViewportProjection {
 [[nodiscard]] Float3 matrix_column(const Float4x4& matrix, std::size_t column) noexcept;
 [[nodiscard]] bool is_valid_transform(const Transform& transform) noexcept;
 [[nodiscard]] bool is_valid_affine_matrix(const Float4x4& matrix) noexcept;
+[[nodiscard]] bool is_valid_affine_matrix(const Double4x4& matrix) noexcept;
+[[nodiscard]] Double4x4 compose_world(const Double4x4& parent, const Double4x4& local) noexcept;
+[[nodiscard]] Double4x4 node_matrix(const std::array<double, 3>& translation,
+                                    const std::array<double, 4>& rotation,
+                                    const std::array<double, 3>& scale) noexcept;
+[[nodiscard]] Double4x4 node_matrix(const Transform& transform) noexcept;
+[[nodiscard]] Result<Float4x4> render_matrix(const Double4x4& matrix) noexcept;
 [[nodiscard]] Transform normalized_transform(const Transform& transform) noexcept;
 [[nodiscard]] Float4x4 compose_world(const Float4x4& parent_world, const Float4x4& local) noexcept;
 [[nodiscard]] Result<Float4x4> inverse_affine_matrix(const Float4x4& matrix) noexcept;
 [[nodiscard]] Float4x4 transform_matrix(const Transform& transform) noexcept;
 [[nodiscard]] Result<Float4x4> camera_view_matrix(const Float4x4& camera_world) noexcept;
-[[nodiscard]] Result<Float4x4> perspective_matrix(float vertical_field_of_view_radians,
-                                                  float aspect_ratio, float near_plane,
-                                                  float far_plane) noexcept;
+[[nodiscard]] Result<Float4x4>
+perspective_matrix(float vertical_field_of_view_radians, float aspect_ratio, float near_plane,
+                   float far_plane, DepthConvention depth = DepthConvention::forward) noexcept;
 [[nodiscard]] Result<Matrix3x3> normal_matrix(const Float4x4& model) noexcept;
 [[nodiscard]] Result<bool> orientation_reversed(const Float4x4& model) noexcept;
 [[nodiscard]] Float3 transform_point(const Float4x4& matrix, Float3 point) noexcept;
@@ -55,6 +64,9 @@ project_world_to_viewport_point(const Float4x4& view, const Float4x4& projection
 [[nodiscard]] Result<Float3> unproject_viewport_point(const Float4x4& view,
                                                       const Float4x4& projection, Extent2D extent,
                                                       Float2 position_pixels, float depth) noexcept;
+[[nodiscard]] Result<Float3>
+unproject_reversed_viewport_point(const Float4x4& view, const Float4x4& projection, Extent2D extent,
+                                  Float2 position_pixels, float depth) noexcept;
 [[nodiscard]] float distance(Float3 left, Float3 right) noexcept;
 
 } // namespace elf3d::math

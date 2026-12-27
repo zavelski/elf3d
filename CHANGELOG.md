@@ -1,5 +1,111 @@
 # Changelog
 
+## 0.20.0
+
+- Read and write optional material `KHR_lightmap` bindings in glTF and GLB.
+  Preserve linear RGB16 PNG precision when sampling baked irradiance.
+- Use Baked PBR automatically on surfaces with a lightmap and matching UVs.
+  Keep environment reflections, glass transmission and emission. Apply SSAO
+  only to surfaces using realtime lighting.
+- Add Viewer lighting modes and independent baked exposure controls.
+  Viewer can estimate exposure from the lightmaps when loading a scene.
+- Import normalized signed BYTE and SHORT tangents when the asset declares
+  `KHR_mesh_quantization` as both used and required.
+- Rebuild C++ applications with matching 0.20.0 headers and libraries.
+  The material, lighting, scene statistics and graphics preparation layouts
+  have changed.
+
+## 0.19.0
+
+- Preserve double precision for node transforms during glTF and GLB import,
+  editing, Cmd rotation and export. Add precise local and world matrix access
+  to Scene. Rebuild C++ applications with matching headers and libraries.
+- Preserve string values in `asset.extras` and accept mixed-case glTF and
+  GLB filename extensions when exporting.
+- Add optional replacement planning to the Model writer. Applications can
+  reuse identical resources and keep existing buffers and textures intact
+  when saving a separate glTF file.
+- Let applications release decoded copies of imported PNG and JPEG images
+  while retaining the encoded data for saving and later texture uploads.
+
+## 0.18.0
+
+- Add screen-space ambient occlusion to PBR for contact shadows. Viewer
+  defaults to 0.35. Set Ambient Occlusion to 0 to disable the effect.
+- Adjust default PBR lighting and Standard tone mapping to reveal dark
+  surface detail. Refine transmission for thin glass and overlapping panes.
+- Move with W/S, A/D and Q/E over 3D View without pressing a mouse button.
+  Hold a movement key during a left drag to turn about the camera position.
+- Use Shift+S to activate Select.
+- Extend the SDK environment settings and frame statistics with ambient
+  occlusion controls and diagnostics. Rebuild consumers with matching headers.
+
+## 0.17.0
+
+- Use reversed-Z and a 32-bit floating-point viewport depth buffer when the
+  OpenGL driver supports them. This improves the separation of closely spaced
+  surfaces in rendering, picking and navigation.
+- Keep D24 as the automatic compatibility fallback. Viewer can also force it
+  for the next launch through **Window > Graphics** and **Save Settings**.
+- Raise the per-image encoded glTF import limit to 128 MiB and report oversized
+  GLB image buffer views as image resource limit errors.
+
+## 0.16.0
+
+- Add Design Interior, Gothic Palace and Studio environments to Viewer PBR.
+  Design Interior supplies near-neutral lighting and curved reflection
+  highlights. Studio remains available as a reference preset.
+- Blend across cubemap faces during OpenGL PBR draws to remove abrupt
+  reflection seams on smooth and rough surfaces.
+- Add a viewport-local SDK setting for selecting built-in PBR environments.
+- Keep mesh views alive while counting instance triangles and pass owned
+  diagnostic context strings through Cmd reporting.
+
+## 0.15.1
+
+- Reuse decoded image storage for repeated identical PNG/JPEG streams while
+  preserving independent image records, metadata and replacement behavior.
+- Buffer sequential file-writer reads and copy packed floating-point attributes
+  in bounded blocks, preserving output bytes and transactional file handling.
+- Improve import diagnostics and per-texture fallback for undecodable images;
+  invalid references, unsupported required content and resource limits still fail.
+- Refine application tool lifetimes across scene replacement and keep private
+  headers self-contained. Rebuild C++ consumers with matching headers/libraries.
+
+## 0.15.0
+
+- Add bounded lookahead to the Model file writer with
+  `ModelWriteSource::read_window` and `ModelFileWriter::provide_window`.
+  Applications can fill bounded queues across metadata and geometry streams
+  without waiting for an individual request for every short stream.
+- Report explicit restart when a repeated writer pass invalidates prefetched
+  input. Retain source identity/revision checks, transactional output, and the
+  existing sequential `read`/`provide` interface.
+- Extend GLB/glTF writer regression coverage for sequential and windowed input,
+  repeated passes, source replacement and cancellation. Rebuild C++ consumers
+  against matching headers, libraries, toolchain and CRT configuration.
+
+## 0.14.0
+
+- Add nine independently configurable Viewer visualization presets: PBR,
+  Textured, Unlit, Solid, Solid + Wireframe, Wireframe, Normals, Face Orientation
+  and UV Checker. Keep the scene canvas free of a second controls row.
+- Draw antialiased triangle edges with indexed geometry and a geometry-shader
+  path. Solid + Wireframe has opaque fill; Wireframe occludes rear edges by
+  default and optionally annotates hidden edges. Support material edge overlays,
+  screen-space width and density fading without duplicating model geometry.
+- Expand Scene Browser with Mesh Tree and sortable Primitive List, stable range
+  selection, filters, visibility explanations and explicit relationship reveal.
+  Add structured read-only Properties and complete selected-subtree feedback.
+- Route interactive saving through Save As, including Ctrl+S and Ctrl+Shift+S;
+  keep destination and replacement confirmation explicit. Restore Ctrl+O.
+- Save settings only through Window > Save Settings. Add Reset Settings and a
+  consistent default dock layout with Scene Browser above inspector tabs.
+- Default the viewport to white. Add fixed display-background composition so
+  exposure and tone mapping do not gray or otherwise alter the chosen background.
+- Extend public render-style, entity-selection, UV-presence and staged shader
+  preparation contracts. Rebuild all C++ consumers with matching headers/libraries.
+
 ## 0.13.1
 
 - Report the graphics-service benchmark as skipped when OpenGL 4.1 initialization,

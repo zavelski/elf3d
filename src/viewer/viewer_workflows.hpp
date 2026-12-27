@@ -62,6 +62,7 @@ struct ModelSaveRequest {
     std::string target_path;
     ModelWriteOptions options{};
     bool establish_target = true;
+    bool confirm_replacements = false;
 };
 
 class ModelSaveWorkflow final {

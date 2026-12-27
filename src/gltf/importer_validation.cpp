@@ -41,7 +41,7 @@ constexpr cgltf_size maximum_node_count = 131072;
 constexpr std::size_t maximum_node_hierarchy_depth = 8192;
 constexpr cgltf_size maximum_mesh_count = 65536;
 constexpr cgltf_size maximum_primitive_count = 262144;
-constexpr cgltf_size maximum_accessor_count = 262144;
+constexpr cgltf_size maximum_accessor_count = 1'048'576;
 constexpr std::uint64_t maximum_total_indices = 150000000;
 constexpr std::size_t signed_32_bit_maximum = 2147483647ULL;
 constexpr std::size_t glb_buffer_alignment = 4U;
@@ -209,7 +209,17 @@ void add_diagnostic(std::vector<ModelLoadDiagnostic>& diagnostics,
 
 [[nodiscard]] bool extension_has_full_support(std::string_view extension) noexcept
 {
-    return supported_required_extension(extension);
+    // Only the optional, material-bound draft profile is rendered.
+    return extension == "KHR_lightmap" || supported_required_extension(extension);
+}
+
+[[nodiscard]] bool has_effective_sheen(const cgltf_material& material) noexcept
+{
+    // A color texture multiplies this factor; the default zero factor disables
+    // the whole sheen layer even when a sheen texture or roughness is present.
+    return material.has_sheen &&
+           (material.sheen.sheen_color_factor[0] != 0 ||
+            material.sheen.sheen_color_factor[1] != 0 || material.sheen.sheen_color_factor[2] != 0);
 }
 
 [[nodiscard]] std::string material_extension_behavior(std::string_view)
@@ -250,6 +260,26 @@ void add_optional_extension_diagnostic(std::vector<ModelLoadDiagnostic>& diagnos
     add_diagnostic(diagnostics, category, code,
                    "Optional extension " + std::string{extension} + " " + behavior,
                    std::string{extension});
+}
+
+void add_extension_diagnostics(const cgltf_data& data, bool uses_sheen, ModelLoadReport& report)
+{
+    for (cgltf_size index = 0; index < data.extensions_used_count; ++index) {
+        const char* extension = data.extensions_used[index];
+        if (extension != nullptr && std::string_view{extension} == "KHR_materials_sheen" &&
+            !uses_sheen) {
+            continue;
+        }
+        if (extension != nullptr && !extension_has_full_support(extension)) {
+            add_optional_extension_diagnostic(report.diagnostics, extension);
+        }
+    }
+    if (data.animations_count != 0) {
+        add_diagnostic(report.diagnostics, ModelLoadDiagnosticCategory::animation,
+                       ModelLoadDiagnosticCode::ignored_animation,
+                       "Animation clips and channels are not imported; static node transforms "
+                       "were used");
+    }
 }
 
 [[nodiscard]] bool supported_primitive_type(cgltf_primitive_type type) noexcept
@@ -719,7 +749,7 @@ struct ResourceTotals {
     if (size == 0 || size > image::maximum_encoded_bytes ||
         size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
         return Error{ErrorCode::image_resource_limit_exceeded,
-                     "External image is empty or exceeds the 64 MiB encoded-byte limit"};
+                     "External image is empty or exceeds the 128 MiB encoded-byte limit"};
     }
     return size;
 }

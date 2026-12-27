@@ -148,7 +148,7 @@ inline constexpr float expected_keyboard_pan_width_divisor = 1600.0F;
 has_keyboard_start(const elf3d::Result<elf3d::navigation::NavigationUpdate>& update,
                    const KeyboardTestContext& context)
 {
-    return update && update.value().orbit_start_position_pixels.has_value() &&
+    return update && !update.value().orbit_start_position_pixels.has_value() &&
            !context.navigation.has_screen_anchor();
 }
 
@@ -234,7 +234,7 @@ has_keyboard_release(const elf3d::Result<elf3d::navigation::NavigationUpdate>& u
     input.orbit_down = true;
     input.move_forward_down = true;
     const auto reentry = update_navigation(context, input);
-    if (!reentry || !reentry.value().orbit_start_position_pixels.has_value()) {
+    if (!has_keyboard_start(reentry, context)) {
         return 131;
     }
     input.orbit_down = false;
@@ -259,7 +259,6 @@ has_keyboard_release(const elf3d::Result<elf3d::navigation::NavigationUpdate>& u
         return 139;
     }
     elf3d::NavigationInput input = hovered_input();
-    input.orbit_down = true;
     input.move_forward_down = true;
     const auto update = update_navigation(context, input);
     const float base_multiplier = std::exp(-context.navigation.settings().zoom_sensitivity);
@@ -267,12 +266,10 @@ has_keyboard_release(const elf3d::Result<elf3d::navigation::NavigationUpdate>& u
         1.0F + (base_multiplier - 1.0F) * 0.5F * expected_keyboard_to_wheel_scale;
     const float expected_step = before.distance * (1.0F - reference_multiplier);
     const float actual_step = before.distance - context.navigation.snapshot().distance;
-    if (!update || !update.value().orbit_start_position_pixels.has_value() ||
-        context.navigation.has_screen_anchor() ||
+    if (!has_keyboard_start(update, context) || context.navigation.snapshot().is_pointer_captured ||
         !nearly_equal(actual_step, expected_step, 0.0005F)) {
         return 140;
     }
-    input.orbit_down = false;
     input.move_forward_down = false;
     static_cast<void>(update_navigation(context, input));
     return 0;
@@ -529,11 +526,75 @@ keyboard_pan_reference(KeyboardTestContext& context)
     return 0;
 }
 
+[[nodiscard]] bool moves_without_button(KeyboardTestContext& context,
+                                        const elf3d::NavigationInput& input,
+                                        elf3d::Float3 direction)
+{
+    const auto& fixture = context.fixture;
+    const auto before = camera_position(fixture.scene, fixture.camera);
+    const auto forward = camera_forward(fixture.scene, fixture.camera);
+    if (!has_keyboard_start(update_navigation(context, input), context) ||
+        context.navigation.snapshot().is_pointer_captured)
+        return false;
+    const auto offset = subtract(camera_position(fixture.scene, fixture.camera), before);
+    return dot(offset, direction) > 0.0F &&
+           nearly_equal(elf3d::math::normalized(offset), direction) &&
+           nearly_equal(camera_forward(fixture.scene, fixture.camera), forward);
+}
+
+[[nodiscard]] int verify_keyboard_only(KeyboardTestContext& context)
+{
+    const auto& fixture = context.fixture;
+    if (!context.navigation.reset_view(context.fixture.scene, fixture.camera, {800, 600}))
+        return 151;
+    const auto forward = camera_forward(fixture.scene, fixture.camera);
+    const auto right = camera_right(fixture.scene, fixture.camera);
+    constexpr elf3d::Float3 up{0, 1, 0};
+    const std::array directions{forward, multiply(forward, -1), multiply(right, -1),
+                                right,   multiply(up, -1),      up};
+    std::array<elf3d::NavigationInput, 6> inputs{};
+    inputs[0].move_forward_down = true;
+    inputs[1].move_backward_down = true;
+    inputs[2].view_left_down = true;
+    inputs[3].view_right_down = true;
+    inputs[4].world_down_down = true;
+    inputs[5].world_up_down = true;
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        inputs[i].region_focused = true;
+        if (!moves_without_button(context, inputs[i], directions[i]))
+            return 152;
+    }
+
+    // Keyboard-only movement must not consume the next independent left click.
+    auto click = hovered_input();
+    click.orbit_down = true;
+    if (!update_navigation(context, click))
+        return 153;
+    click.orbit_down = false;
+    const auto released = update_navigation(context, click);
+    return released && released.value().click_position_pixels ? 0 : 154;
+}
+
+[[nodiscard]] int verify_keyboard_focus(KeyboardTestContext& context)
+{
+    auto input = hovered_input();
+    input.move_forward_down = true;
+    input.region_focused = false;
+    const auto before = camera_position(context.fixture.scene, context.fixture.camera);
+    if (!has_keyboard_release(update_navigation(context, input), context, before))
+        return 155;
+    input.region_focused = true;
+    context.navigation.set_enabled(false);
+    const auto disabled = update_navigation(context, input);
+    context.navigation.set_enabled(true);
+    return has_keyboard_release(disabled, context, before) ? 0 : 156;
+}
+
 using KeyboardStep = int (*)(KeyboardTestContext&);
 
 [[nodiscard]] int run_keyboard_steps(KeyboardTestContext& context)
 {
-    constexpr std::array<KeyboardStep, 11> steps{{
+    constexpr std::array<KeyboardStep, 13> steps{{
         verify_drag_pan,
         verify_drag_zoom,
         verify_wheel_zoom,
@@ -545,6 +606,8 @@ using KeyboardStep = int (*)(KeyboardTestContext&);
         verify_mouse_pan_scaling,
         verify_keyboard_pan_scaling,
         verify_vertical_keyboard_pan,
+        verify_keyboard_only,
+        verify_keyboard_focus,
     }};
     for (const KeyboardStep step : steps) {
         const int result = step(context);

@@ -13,6 +13,8 @@
 #include <Windows.h>
 #endif
 
+bool verify_queued_style();
+
 namespace {
 
 [[nodiscard]] bool invalid_title_inputs_rejected(elf3d::ApplicationUpdateContext& context)
@@ -91,9 +93,17 @@ class CallbackTrace final {
 
 class LifecycleApplication final : public elf3d::Application {
   public:
+    explicit LifecycleApplication(bool require_d24 = false) noexcept : require_d24_(require_d24)
+    {
+    }
+
     [[nodiscard]] elf3d::Result<void> start(elf3d::ApplicationContext& context) noexcept override
     {
         trace_.record(CallbackPhase::start);
+        if (require_d24_ && context.graphics_context().viewport_uses_reversed_z) {
+            return elf3d::Error{elf3d::ErrorCode::invalid_argument,
+                                "The forced D24 run reported reversed-Z"};
+        }
         elf3d::Result<std::unique_ptr<elf3d::Scene>> scene = context.engine().create_scene();
         if (!scene) {
             return scene.error();
@@ -165,6 +175,7 @@ class LifecycleApplication final : public elf3d::Application {
     elf3d::EntityId camera_;
     int update_count_ = 0;
     bool statistics_valid_ = true;
+    bool require_d24_ = false;
 };
 
 class NoCallbackApplication final : public elf3d::Application {
@@ -546,9 +557,10 @@ class CapturedStartupFailureApplication final : public elf3d::Application {
 
 [[nodiscard]] bool next_lifecycle_is_clean() noexcept
 {
-    LifecycleApplication final_lifecycle;
-    const elf3d::Result<int> final_result =
-        elf3d::run_application(hidden_options(), final_lifecycle);
+    LifecycleApplication final_lifecycle{true};
+    auto options = hidden_options();
+    options.force_d24_depth_buffer = true;
+    const elf3d::Result<int> final_result = elf3d::run_application(options, final_lifecycle);
     return final_result && final_result.value() == 0 && final_lifecycle.passed();
 }
 
@@ -627,6 +639,8 @@ class CloseApplication final : public elf3d::Application {
     if (!ui_failure_stops()) {
         return fail("Application UI failure propagation or teardown was incorrect");
     }
+    if (!verify_queued_style())
+        return fail("Queued rendering did not copy independent style values");
     if (!queued_render_failure_stops()) {
         return fail("Queued rendering failure propagation or teardown was incorrect");
     }

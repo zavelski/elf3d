@@ -135,6 +135,15 @@ struct ModelClearcoatDescription {
     bool operator==(const ModelClearcoatDescription&) const = default;
 };
 
+// Material-bound KHR_lightmap. The Document owns the texture. Normalized
+// linear samples multiplied by intensity give incident diffuse irradiance.
+struct ModelLightmapDescription {
+    TextureId texture;
+    std::uint32_t texcoord_set = 0;
+    float intensity = 1.0F;
+    bool operator==(const ModelLightmapDescription&) const = default;
+};
+
 struct ModelMaterialDescription {
     Color4 base_color{1.0F, 1.0F, 1.0F, 1.0F};
     bool double_sided = false;
@@ -171,6 +180,7 @@ struct ModelMaterialDescription {
     TextureMapping specular_color_texture_mapping;
     std::optional<ModelTransmissionDescription> transmission;
     std::optional<ModelClearcoatDescription> clearcoat;
+    std::optional<ModelLightmapDescription> lightmap;
 
     bool operator==(const ModelMaterialDescription&) const = default;
 };
@@ -225,6 +235,9 @@ struct ImageView {
     ModelImageMimeType source_mime_type = ModelImageMimeType::none;
     std::span<const std::byte> source_bytes;
     ModelJsonMetadataView metadata;
+    // Explicit compaction keeps the original PNG/JPEG and its decoded alpha proof.
+    // In that case pixels is empty and deferred_opaque describes the original RGBA.
+    std::optional<bool> deferred_opaque;
 };
 
 struct TextureView {
@@ -252,7 +265,7 @@ struct NodeView {
     std::string_view name;
     std::optional<NodeId> parent;
     std::span<const NodeId> children;
-    Float4x4 local_matrix;
+    Double4x4 local_matrix;
     std::optional<MeshId> mesh;
     std::optional<PerspectiveCameraDescription> perspective_camera;
     ModelJsonMetadataView metadata;
@@ -479,6 +492,9 @@ class Document final {
     [[nodiscard]] std::size_t mesh_count() const noexcept;
     [[nodiscard]] std::size_t primitive_count() const noexcept;
     [[nodiscard]] std::size_t material_count() const noexcept;
+    // Exclusive owner only, outside reads and writes. Invalidates borrowed image
+    // spans. Retains verified PNG/JPEG streams, IDs, revision and logical sizes.
+    void release_decoded_image_pixels() noexcept;
     [[nodiscard]] std::size_t image_count() const noexcept;
     [[nodiscard]] std::size_t texture_count() const noexcept;
     [[nodiscard]] std::size_t sampler_count() const noexcept;
@@ -552,7 +568,7 @@ class Document final {
     [[nodiscard]] Result<void> clear_parent(NodeId node) noexcept;
     [[nodiscard]] Result<void> set_node_mesh(NodeId node, MeshId mesh) noexcept;
     [[nodiscard]] Result<void> clear_node_mesh(NodeId node) noexcept;
-    [[nodiscard]] Result<void> set_node_matrix(NodeId node, const Float4x4& matrix) noexcept;
+    [[nodiscard]] Result<void> set_node_matrix(NodeId node, const Double4x4& matrix) noexcept;
     [[nodiscard]] Result<void>
     set_node_perspective_camera(NodeId node,
                                 const PerspectiveCameraDescription& description) noexcept;

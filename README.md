@@ -71,7 +71,7 @@ All graphical applications, including hidden capture and benchmark tools, use
 
 ## Download the viewer
 
-This source version is **0.13.1**. Download a published
+This source version is **0.20.0**. Download a published
 [Windows x64 viewer package](https://github.com/zavelski/elf3d/releases/latest),
 extract it, and run `elf3d_viewer.exe`.
 
@@ -80,7 +80,7 @@ Requirements:
 - Windows x64;
 - an OpenGL 4.1-capable graphics driver;
 - Microsoft Visual C++ v14 x64 Redistributable, at least as recent as the
-  MSVC 19.51 build tools used for this release. The IDE is not required to run it.
+  MSVC 19.52 build tools used for this release. The IDE is not required to run it.
 
 Open a model from **File > Open...**, pass its path as the first command-line
 argument, or drop it onto the viewer. Use **File > Save As...** to export the
@@ -172,10 +172,11 @@ Animation playback, skinning, morph deformation, orthographic rendering,
 authored scene lights, shadows, external HDR environments and skyboxes,
 automatic exposure, compressed geometry, KTX2/BasisU/WebP, and
 order-independent transparency are outside the current
-rendering scope. Standard PBR does include a built-in, energy-calibrated
-high-contrast studio image-based-lighting profile with shaped softbox
-reflections and Standard tone mapping, with PBR Neutral kept as an optional
-reference mode. Windows x64 is the validated platform; other platforms remain
+rendering scope. Standard PBR uses three built-in image-based lighting
+environments. Design Interior is the default, with neutral daylight and
+rounded reflections. Gothic Palace and Studio provide expressive and
+reference lighting respectively. Standard tone mapping is the default
+display transform, with PBR Neutral available as an option. Windows x64 is the validated platform; other platforms remain
 portability targets.
 
 The detailed support matrix is in [glTF compatibility](docs/GLTF.md), and the

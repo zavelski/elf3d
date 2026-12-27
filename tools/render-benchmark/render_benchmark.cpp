@@ -1,4 +1,5 @@
 #include "service_benchmark.h"
+#include "visualization_benchmark.h"
 #include <elf3d/app/application.h>
 #include <elf3d/elf3d.h>
 
@@ -42,6 +43,8 @@ struct Options final {
     std::uint32_t warmup_frames = 0;
     std::uint32_t measured_frames = 0;
     std::filesystem::path report;
+    elf3d::tools::VisualizationBenchmarkOptions visualization;
+    double preparation_milliseconds = 0;
 };
 
 struct OptionPresence final {
@@ -57,6 +60,7 @@ struct FrameResult final {
     double milliseconds = 0.0;
     elf3d::RenderStatistics render;
     elf3d::PickingStatistics picking;
+    elf3d::tools::VisualizationBenchmarkFrame visualization;
 };
 
 struct ContextDiagnostics final {
@@ -251,7 +255,8 @@ template <typename Value>
         const std::string_view value{values[index + 1]};
         if (!parse_path_option(option, value, options, presence) &&
             !parse_frame_option(option, value, options, presence) &&
-            !parse_value_option(option, value, options, presence)) {
+            !parse_value_option(option, value, options, presence) &&
+            !elf3d::tools::parse_visualization_option(option, value, options.visualization)) {
             return std::nullopt;
         }
     }
@@ -269,6 +274,10 @@ template <typename Value>
 
 void print_usage()
 {
+    std::cerr << "Optional visualization: --preset "
+                 "pbr|textured|unlit|solid|solid_wireframe|wireframe|normals|face_orientation|uv_"
+                 "checker; --edges, --hidden-edges, --density-fading, --cycle-modes, --prepare-all "
+                 "accept true|false. --ao accepts 0 to 1.\n";
     std::cerr << "Usage: elf3d_render_benchmark --model <path|procedural-material> "
                  "--extent <width>x<height> "
                  "--scenario first-frame|steady|orbit|pan|wheel|orbit-anchor|pick "
@@ -351,14 +360,16 @@ void write_report_header(std::ofstream& stream)
               "gl_renderer,gl_version,glsl_version,window_width,window_height,framebuffer_width,"
               "framebuffer_height,target_width,target_height,vsync,"
               "red_bits,green_bits,blue_bits,alpha_bits,depth_bits,stencil_bits,samples,"
-              "framebuffer_srgb_enabled,max_texture_size\n";
+              "framebuffer_srgb_enabled,max_texture_size,shader_switches,render_passes,mode,edges,"
+              "hidden_edges,density_fading,graphics_preparation_ms,screen_space_ao_strength,"
+              "resident_ao_bytes\n";
 }
 
 void write_frame_report(std::ofstream& stream, const FrameReport& report)
 {
     const ContextDiagnostics& context = report.environment.context;
     const FrameResult& frame = report.frame;
-    stream << "3,framework_frame," << report.options.scenario_name << ',' << report.index << ','
+    stream << "5,framework_frame," << report.options.scenario_name << ',' << report.index << ','
            << report.load_milliseconds << ',' << frame.milliseconds << ','
            << frame.render.draw_calls << ',' << frame.render.triangles << ','
            << frame.render.candidate_primitives << ',' << frame.render.visible_primitives << ','
@@ -395,7 +406,12 @@ void write_frame_report(std::ofstream& stream, const FrameReport& report)
            << ',' << context.blue_bits << ',' << context.alpha_bits << ',' << context.depth_bits
            << ',' << context.stencil_bits << ',' << context.samples << ','
            << (context.framebuffer_srgb_enabled ? 1 : 0) << ',' << context.maximum_texture_size
-           << '\n';
+           << ',' << frame.render.shader_switches << ',' << frame.render.render_passes << ','
+           << frame.visualization.mode << ',' << frame.visualization.edges << ','
+           << frame.visualization.hidden << ',' << frame.visualization.density << ','
+           << report.options.preparation_milliseconds << ','
+           << report.options.visualization.ao_strength << ','
+           << frame.render.estimated_resident_ao_bytes << '\n';
 }
 
 [[nodiscard]] bool write_report(const Options& options, double load_milliseconds,
@@ -577,6 +593,17 @@ class BenchmarkApplication final : public elf3d::Application {
                 return created.error();
             }
             scene_ = std::move(created).value();
+            if (const auto mode = elf3d::tools::apply_benchmark_visualization(
+                    *scene_.viewport, options_.visualization, 0);
+                !mode)
+                return mode.error();
+            if (options_.visualization.prepare_all || options_.visualization.cycle) {
+                const auto prepared =
+                    elf3d::tools::prepare_benchmark_graphics(context.engine(), *scene_.scene);
+                if (!prepared)
+                    return prepared.error();
+                options_.preparation_milliseconds = prepared.value();
+            }
             environment_ = capture_report_environment(context);
             frames_.reserve(options_.measured_frames);
             return {};
@@ -598,23 +625,18 @@ class BenchmarkApplication final : public elf3d::Application {
                     return {};
                 }
             }
-            const bool neutral = next_frame_ < options_.warmup_frames &&
-                                 (options_.scenario == Scenario::orbit_anchor ||
-                                  options_.scenario == Scenario::pick);
-            if (neutral) {
-                return {};
-            }
-            // CLI frame counts are uint32; scripted input only distinguishes frame zero.
-            const auto script_frame = next_frame_ == 0 ? 0U : 1U;
-            return execute_frame(options_, script_frame, *scene_.viewport, *scene_.scene,
-                                 scene_.camera);
+            return advance_frame();
         } catch (...) {
             elf3d::fatal_error("Benchmark update failed unexpectedly");
         }
     }
     elf3d::Result<void> build_ui(elf3d::ApplicationUiContext& context) noexcept override
     {
-        return context.queue_viewport_render(*scene_.viewport, *scene_.scene, scene_.camera);
+        elf3d::ViewportRenderOptions options;
+        options.shading_mode = scene_.viewport->render_shading_mode();
+        options.style = scene_.viewport->render_style();
+        return context.queue_viewport_render(*scene_.viewport, *scene_.scene, scene_.camera,
+                                             options);
     }
     void stop(elf3d::ApplicationContext&) noexcept override
     {
@@ -623,6 +645,23 @@ class BenchmarkApplication final : public elf3d::Application {
     }
 
   private:
+    elf3d::Result<void> advance_frame()
+    {
+        if (options_.visualization.cycle)
+            if (const auto mode = elf3d::tools::apply_benchmark_visualization(
+                    *scene_.viewport, options_.visualization, next_frame_);
+                !mode)
+                return mode.error();
+        const bool neutral =
+            next_frame_ < options_.warmup_frames &&
+            (options_.scenario == Scenario::orbit_anchor || options_.scenario == Scenario::pick);
+        if (neutral)
+            return {};
+        // CLI frame counts are uint32; scripted input only distinguishes frame zero.
+        const auto script_frame = next_frame_ == 0 ? 0U : 1U;
+        return execute_frame(options_, script_frame, *scene_.viewport, *scene_.scene,
+                             scene_.camera);
+    }
     elf3d::Result<bool> collect_completed_frame(const elf3d::ApplicationFrameStatistics& statistics)
     {
         if (statistics.frame_index >= options_.warmup_frames) {
@@ -631,8 +670,9 @@ class BenchmarkApplication final : public elf3d::Application {
             if (picked) {
                 picking = picked.value();
             }
-            frames_.push_back(FrameResult{statistics.wall_milliseconds,
-                                          scene_.viewport->render_statistics(), picking});
+            frames_.push_back(FrameResult{
+                statistics.wall_milliseconds, scene_.viewport->render_statistics(), picking,
+                elf3d::tools::benchmark_visualization_frame(*scene_.viewport)});
         }
         next_frame_ = statistics.frame_index + 1U;
         if (frames_.size() == options_.measured_frames) {

@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <graphics/graphics.h>
 #include <memory>
 #include <new>
@@ -45,9 +46,8 @@ draw_indexed(graphics::RenderTarget& target, graphics::GraphicsPipeline& pipelin
              const graphics::DrawIndexedDescription& description) noexcept;
 [[nodiscard]] Result<void>
 draw_indexed_batch(graphics::RenderTarget& target, graphics::GraphicsPipeline& pipeline,
-                   std::span<graphics::StaticMesh* const> meshes,
-                   std::span<const graphics::DrawIndexedDescription> descriptions,
-                   std::optional<std::size_t> capture_scene_before) noexcept;
+                   const graphics::IndexedBatch& batch,
+                   graphics::GraphicsPipeline* optical_pipeline) noexcept;
 [[nodiscard]] Result<void>
 draw_overlay(OverlayResources& resources, graphics::RenderTarget& target,
              const graphics::DrawOverlayDescription& description) noexcept;
@@ -69,6 +69,36 @@ namespace elf3d::backend::opengl {
 namespace {
 
 using namespace device_detail;
+
+[[nodiscard]] bool force_d24() noexcept
+{
+#if defined(_MSC_VER)
+    std::array<char, 2> value{};
+    std::size_t length = 0;
+    return getenv_s(&length, value.data(), value.size(), "ELF3D_FORCE_D24") == 0 &&
+           length == value.size() && value.front() == '1';
+#else
+    const char* value = std::getenv("ELF3D_FORCE_D24");
+    return value != nullptr && std::string_view{value} == "1";
+#endif
+}
+
+[[nodiscard]] DepthRasterState choose_depth(const DeviceOptions& options, int version) noexcept
+{
+    DepthRasterState depth;
+    if (GLAD_GL_ARB_clip_control != 0) {
+        depth.clip_control = glClipControl;
+    } else if (version >= GLAD_MAKE_VERSION(4, 5)) {
+        // With a 4.1 core GLAD profile, GLAD loads this name only through the ARB extension.
+        depth.clip_control =
+            reinterpret_cast<PFNGLCLIPCONTROLPROC>(options.load_procedure("glClipControl"));
+    }
+    if (depth.clip_control != nullptr && !options.force_d24_depth_buffer && !force_d24() &&
+        supports_reversed_depth()) {
+        depth.convention = math::DepthConvention::reversed;
+    }
+    return depth;
+}
 
 class OpenGLDevice final : public graphics::Device {
   public:
@@ -106,6 +136,11 @@ class OpenGLDevice final : public graphics::Device {
 
         const GpuTimingResult timing = state_->latest_gpu_timing(kind);
         return graphics::GpuTimingSample{timing.milliseconds, timing.available};
+    }
+
+    [[nodiscard]] math::DepthConvention depth_convention() const noexcept override
+    {
+        return state_->depth().convention;
     }
 
     [[nodiscard]] GraphicsBackend backend() const noexcept override
@@ -212,6 +247,7 @@ class OpenGLDevice final : public graphics::Device {
         status.picking_ready = ready.ready(ShaderPipelineKind::picking);
         status.overlay_ready = ready.ready(ShaderPipelineKind::overlay);
         status.display_resolve_ready = ready.ready(ShaderPipelineKind::display_resolve);
+        status.ambient_occlusion_ready = ready.ready(ShaderPipelineKind::ambient_occlusion);
         status.retirement_pending = shared_preparation_ && shared_preparation_->failed();
         if (shared_preparation_)
             status.preparing = shared_preparation_->kind();
@@ -230,7 +266,8 @@ class OpenGLDevice final : public graphics::Device {
         }
         if (state_->shared_resources().ready(kind))
             return graphics::PipelinePreparationRequest{ShaderPreparationPhase::ready, 0};
-        if (kind < ShaderPipelineKind::picking || kind > ShaderPipelineKind::display_resolve)
+        if ((kind < ShaderPipelineKind::picking || kind > ShaderPipelineKind::display_resolve) &&
+            kind != ShaderPipelineKind::ambient_occlusion)
             return Error{ErrorCode::invalid_argument, "Expected an auxiliary graphics program"};
         return graphics::PipelinePreparationRequest{ShaderPreparationPhase::factory, 1};
     }
@@ -277,18 +314,20 @@ class OpenGLDevice final : public graphics::Device {
 
     [[nodiscard]] Result<void>
     draw_indexed_batch(graphics::RenderTarget& target, graphics::GraphicsPipeline& pipeline,
-                       std::span<graphics::StaticMesh* const> meshes,
-                       std::span<const graphics::DrawIndexedDescription> descriptions,
-                       std::optional<std::size_t> capture_scene_before) noexcept override
+                       const graphics::IndexedBatch& batch,
+                       graphics::GraphicsPipeline* optical_pipeline) noexcept override
     {
         const Result<void> validation = state_->validate_operation();
         if (!validation) {
             return validation.error();
         }
 
-        const GpuTimingScope timing{*state_, GpuTimingKind::main};
-        return device_detail::draw_indexed_batch(target, pipeline, meshes, descriptions,
-                                                 capture_scene_before);
+        const auto timing_kind =
+            !batch.descriptions.empty() && batch.descriptions.front().hidden_edge_pass
+                ? GpuTimingKind::hidden_edges
+                : GpuTimingKind::main;
+        const GpuTimingScope timing{*state_, timing_kind};
+        return device_detail::draw_indexed_batch(target, pipeline, batch, optical_pipeline);
     }
 
     [[nodiscard]] Result<void>
@@ -416,7 +455,8 @@ Result<std::unique_ptr<graphics::Device>> create_device(const DeviceOptions& opt
                          "OpenGL reported an invalid maximum texture size"};
         }
 
-        auto state = std::make_shared<OpenGLDeviceState>(maximum_texture_size);
+        auto state = std::make_shared<OpenGLDeviceState>(maximum_texture_size,
+                                                         choose_depth(options, loaded_version));
         return std::unique_ptr<graphics::Device>{std::make_unique<OpenGLDevice>(std::move(state))};
     } catch (const std::bad_alloc&) {
         fatal_opengl_allocation_failure();

@@ -14,6 +14,7 @@ using GraphicsProcedureLoader = GraphicsProcedure (*)(const char* name) noexcept
 
 struct DeviceOptions {
     GraphicsProcedureLoader load_procedure = nullptr;
+    bool force_d24_depth_buffer = false;
 };
 
 [[nodiscard]] Result<std::unique_ptr<graphics::Device>>

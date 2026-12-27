@@ -18,7 +18,7 @@ in `ModelWriteReport`. The complete output set is staged before replacement.
 If replacement fails, pre-existing primary and sidecar files are restored; if
 restoration itself fails, the recovery backup is retained and reported.
 The exporter does not use runtime Scene, renderer, GPU, or viewer state.
-Import bounds each encoded image to 64 MiB and the total retained encoded/source
+Import bounds each encoded image to 128 MiB and the total retained encoded/source
 image data to 512 MiB per document. Total decoded RGBA8 image data is bounded
 to 8 GiB in 64-bit builds and 512 MiB in 32-bit builds.
 Source files and embedded GLB BIN chunks are bounded to 3 GiB; individual
@@ -59,9 +59,11 @@ arrays. Matrices show four consecutive groups of four column-major values.
 Retained `extras` and extensions use the same nested formatting. Long strings
 and keys remain intact and may exceed the width target.
 
-Generated floating-point values use the shortest decimal representation that
-reloads to the same SDK float, and negative zero becomes `0`. Raw metadata
-numeric tokens retain their precision. Exact identity node transforms, empty
+The importer reads node matrices and TRS directly from the source JSON in
+double precision. It composes TRS once. Generated matrix coefficients use the
+shortest decimal representation that reloads to the same double. Other
+generated float fields retain binary32 precision. Negative zero becomes `0`.
+Raw metadata numeric tokens retain their precision. Exact identity node transforms, empty
 `extras` objects, and identity texture transforms with unchanged UV selection
 and no additional metadata are omitted. Unused extension declarations are
 removed with their payloads.
@@ -112,7 +114,9 @@ The viewer displays:
 Core metallic-roughness materials receive built-in high-contrast studio
 image-based lighting, including diffuse irradiance and roughness-dependent
 specular reflections. This environment is renderer-owned rather than imported
-from the glTF file. Missing or zero-length authored tangents for normal-mapped
+from the glTF file. Authored tangents can use FLOAT or, when the file declares
+`KHR_mesh_quantization` as used and required, normalized signed BYTE or SHORT.
+Missing or zero-length authored tangents for normal-mapped
 triangle meshes are generated with MikkTSpace; incompatible UV data falls back
 to geometric normals and is reported in Model Information. Invalid tangent
 accessor structure and non-finite tangent data remain load errors. Authored scene
@@ -122,6 +126,15 @@ Legacy models that require `KHR_materials_pbrSpecularGlossiness` open through a
 documented metallic-roughness approximation. Diffuse color and texture plus the
 scalar glossiness value are retained; the specular-glossiness texture is not
 represented and Model Information reports the material fallback.
+
+## Baked lighting
+
+The optional material form of `KHR_lightmap` stores an irradiance texture
+and intensity. The importer resolves `lightmapTexture.index`, accepts
+`texCoord` 0 or 1 and preserves the binding on export. Linear RGB16 PNG
+maps retain their precision for rendering. Keep the original UV layout.
+The initial profile covers plain texture coordinates. Required use,
+per-instance bindings and lightmap transforms are outside this profile.
 
 ## Diagnostics
 

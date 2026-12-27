@@ -18,25 +18,9 @@
 namespace elf3d::viewer {
 namespace {
 
-void draw_shading_controls(ViewerFrameContext& state, ViewerCommandDispatcher& commands)
-{
-    const auto& capabilities = commands.capabilities();
-    constexpr std::array<const char*, 2> shading_modes{{"Standard PBR", "Unlit"}};
-    int shading = state.rendering.shading_mode == RenderShadingMode::unlit ? 1 : 0;
-    ImGui::BeginDisabled(!viewer_command_enabled(SetShadingModeCommand{}, capabilities));
-    if (ImGui::Combo("Shading", &shading, shading_modes.data(),
-                     static_cast<int>(shading_modes.size()))) {
-        commands.emit(SetShadingModeCommand{shading == 1 ? RenderShadingMode::unlit
-                                                         : RenderShadingMode::standard});
-    }
-    ImGui::EndDisabled();
-    if (!viewer_command_enabled(SetShadingModeCommand{}, capabilities))
-        tooltip(viewer_command_disabled_reason(SetShadingModeCommand{}, capabilities));
-}
 void draw_view_modes(ViewerFrameContext& state, ViewerCommandDispatcher& commands)
 {
     ImGui::Checkbox("VSync", &state.rendering.vsync_enabled);
-    draw_shading_controls(state, commands);
     bool culling = state.rendering.backface_culling_enabled;
     const auto culling_command = SetBackfaceCullingCommand{!culling};
     const bool culling_available = viewer_command_enabled(culling_command, commands.capabilities());
@@ -67,12 +51,14 @@ void build_rendering_panel(ImGuiID dockspace_id, ViewerFrameContext& state, Scen
     set_default_dock(state.shell.dock_right_bottom_id != 0 ? state.shell.dock_right_bottom_id
                                                            : dockspace_id,
                      state.shell.apply_dock_layout);
+    if (state.shell.focus_rendering_panel) {
+        ImGui::SetNextWindowFocus();
+        state.shell.focus_rendering_panel = false;
+    }
     if (begin_panel_window("Rendering", &state.shell.show_rendering_panel,
                            state.presentation.panel_title_font)) {
         const ScopedFont panel_font{state.presentation.panel_content_font};
-        ImGui::TextUnformatted("Viewport");
-        color_control("Clear color", state.rendering.clear_color);
-        build_lighting_controls(state);
+        build_mode_options(state, state.rendering.visualization.active);
         build_camera_evidence(state, scene, viewport);
         draw_view_modes(state, commands);
     }
@@ -290,7 +276,7 @@ void draw_picking_statistics(ViewerFrameContext& state, elf3d::Viewport& viewpor
 void draw_properties_selection(ViewerFrameContext& state, const SceneSession& scene,
                                Viewport& viewport, SelectionTool& selection)
 {
-    const bool document_properties = draw_browser_properties(state, scene, selection);
+    const bool document_properties = draw_browser_properties(state, scene, viewport, selection);
     if (!document_properties) {
         ImGui::Text("Selected objects: %zu", selection.selected_count());
         draw_selected_entity(scene, viewport.selection_snapshot());
@@ -316,21 +302,20 @@ void draw_properties_settings(ViewerFrameContext& state, Viewport& viewport,
     }
 }
 
-void build_selection_panel(ImGuiID dockspace_id, ViewerFrameContext& state,
-                           const SceneSession& scene, elf3d::Viewport& engine_viewport,
-                           ToolCoordinator& tools)
+void build_selection_panel(ImGuiID dockspace_id, const SelectionActionContext& context)
 {
-    if (!state.shell.show_selection_panel) {
+    auto& state = context.frame;
+    if (!state.shell.show_selection_panel)
         return;
-    }
     set_default_dock(state.shell.dock_right_bottom_id != 0 ? state.shell.dock_right_bottom_id
                                                            : dockspace_id,
                      state.shell.apply_dock_layout);
     if (begin_panel_window("Properties", &state.shell.show_selection_panel,
                            state.presentation.panel_title_font)) {
         const ScopedFont panel_font{state.presentation.panel_content_font};
-        draw_properties_selection(state, scene, engine_viewport, tools.selection());
-        draw_properties_settings(state, engine_viewport, tools.selection());
+        draw_selection_action_buttons(context);
+        draw_properties_selection(state, context.scene, context.viewport, context.selection);
+        draw_properties_settings(state, context.viewport, context.selection);
     }
     ImGui::End();
 }

@@ -30,6 +30,7 @@
 
 namespace elf3d::capture_tool {
 
+constexpr std::array<std::string_view, 3> environment_names{"palace", "studio", "interior"};
 constexpr elf3d::Color4 default_viewer_clear_color{213.0F / 255.0F, 227.0F / 255.0F,
                                                    240.0F / 255.0F, 1.0F};
 
@@ -462,15 +463,35 @@ fitted_camera_matrix(const elf3d::Bounds3& bounds, const elf3d::Extent2D extent,
            << "\"directional_intensity\": " << options.lighting.diffuse_intensity << ", "
            << "\"legacy_ambient\": " << options.lighting.ambient_intensity << ", "
            << "\"environment_intensity\": " << options.environment.intensity << ", "
-           << "\"environment_rotation_radians\": " << options.environment.rotation_radians
+           << "\"lightmap_mode\": \"" << lightmap_mode_name(options.environment.lightmap_mode)
+           << "\", \"lightmap_intensity\": " << options.environment.lightmap_intensity << ", "
+           << "\"lightmap_exposure_ev\": " << options.environment.lightmap_exposure_ev << ", "
+           << "\"screen_space_ao_strength\": " << options.environment.screen_space_ao_strength
+           << ", "
+           << "\"environment_preset\": \""
+           << environment_names[static_cast<std::size_t>(options.environment_preset)]
+           << "\", \"environment_rotation_radians\": " << options.environment.rotation_radians
            << "},\n  \"display\": {\"exposure_ev\": " << options.display.exposure_ev
            << ", \"tone_mapping\": \""
            << (options.display.tone_mapping == elf3d::ToneMappingMode::none          ? "none"
                : options.display.tone_mapping == elf3d::ToneMappingMode::pbr_neutral ? "pbr_neutral"
                                                                                      : "standard")
            << "\"},\n  \"shading\": \""
-           << (options.shading == elf3d::RenderShadingMode::unlit ? "unlit" : "standard")
-           << "\",\n  \"renderer\": {\"vendor\": \"" << json_escape(graphics.vendor_name)
+           << (options.shading == elf3d::RenderShadingMode::wireframe          ? "wireframe"
+               : options.shading == elf3d::RenderShadingMode::uv_checker       ? "uv_checker"
+               : options.shading == elf3d::RenderShadingMode::face_orientation ? "face_orientation"
+               : options.shading == elf3d::RenderShadingMode::normals          ? "normals"
+               : options.shading == elf3d::RenderShadingMode::textured         ? "textured"
+               : options.shading == elf3d::RenderShadingMode::solid            ? "solid"
+               : options.shading == elf3d::RenderShadingMode::unlit            ? "unlit"
+                                                                               : "standard")
+           << "\",\n  \"edges\": {\"enabled\": " << options.style.wireframe.enabled
+           << ", \"width_pixels\": " << options.style.wireframe.width_pixels
+           << ", \"opacity\": " << options.style.wireframe.opacity
+           << ", \"hidden\": " << options.style.wireframe.show_hidden_edges
+           << ", \"hidden_opacity\": " << options.style.wireframe.hidden_opacity
+           << ", \"density_fading\": " << options.style.wireframe.density_fading
+           << "},\n  \"renderer\": {\"vendor\": \"" << json_escape(graphics.vendor_name)
            << "\", \"device\": \"" << json_escape(graphics.device_name) << "\", \"opengl\": \""
            << json_escape(graphics.api_version) << "\"},\n  \"build_revision\": \""
            << ELF3D_CAPTURE_BUILD_REVISION
@@ -479,6 +500,7 @@ fitted_camera_matrix(const elf3d::Bounds3& bounds, const elf3d::Extent2D extent,
            << ", \"texture_uploads\": " << stats.gpu_texture_uploads
            << ", \"transmission_scene_copies\": " << stats.transmission_scene_copies
            << ", \"resident_transmission_bytes\": " << stats.estimated_resident_transmission_bytes
+           << ", \"resident_ao_bytes\": " << stats.estimated_resident_ao_bytes
            << ", \"resident_geometry_bytes\": " << stats.estimated_resident_geometry_bytes
            << ", \"resident_texture_bytes\": " << stats.estimated_resident_texture_bytes << "}";
     if (!append_rendered_objects(stream, *capture.scene))
@@ -506,8 +528,11 @@ class CaptureApplication final : public elf3d::Application {
             scene_.viewport->set_clear_color(options_.background);
             scene_.viewport->set_basic_lighting(options_.lighting);
             scene_.viewport->set_environment_lighting(options_.environment);
+            scene_.viewport->set_environment_preset(options_.environment_preset);
             scene_.viewport->set_display_transform(options_.display);
             scene_.viewport->set_render_shading_mode(options_.shading);
+            if (const auto style = scene_.viewport->set_render_style(options_.style); !style)
+                return style.error();
             return {};
         } catch (...) {
             elf3d::fatal_error("Capture application startup failed unexpectedly");
@@ -555,6 +580,7 @@ class CaptureApplication final : public elf3d::Application {
     {
         elf3d::ViewportRenderOptions options;
         options.shading_mode = options_.shading;
+        options.style = options_.style;
         return context.queue_viewport_render(*scene_.viewport, *scene_.scene, scene_.camera,
                                              options);
     }

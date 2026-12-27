@@ -374,7 +374,7 @@ OffscreenViewport::focus_depth_anchor(renderer::Renderer& renderer, const scene:
     ++gpu_picking_statistics_.latest_gpu_requests;
     ++gpu_picking_statistics_.lifetime_gpu_requests;
     const renderer::GpuFocusDepthRequest request{
-        camera, viewport_extent, {backface_culling_enabled_}};
+        camera, viewport_extent, {effective_backface_culling(shading_mode_)}};
     Result<renderer::GpuFocusDepthAnchorResult> anchor_result = renderer.gpu_focus_depth_anchor(
         scene, *focus_depth_target_, visibility, clipping_filter, request);
     if (!anchor_result) {

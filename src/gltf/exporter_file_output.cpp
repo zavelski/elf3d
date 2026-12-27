@@ -7,18 +7,37 @@
 #include <utility>
 
 namespace elf3d::gltf::exporter_detail {
+Result<void> ExportFileWriter::begin_json()
+{
+    if (!package_.glb && package_.binary.size() != 0) {
+        const auto uri = file_path::from_utf8(package_.buffer_uri);
+        if (!uri)
+            return uri.error();
+        auto path = package_.binary.take_path();
+        if (!path)
+            return path.error();
+        files_.adopt(path_.parent_path() / uri.value(), std::move(path).value());
+    }
+    phase_ = ExportFilePhase::json;
+    return {};
+}
+
+Result<std::span<const std::string_view>> ExportFileWriter::plan_replacements()
+{
+    if (phase_ != ExportFilePhase::json || files_.planned())
+        return Error{ErrorCode::invalid_argument, "Plan output once before serializing JSON"};
+    const bool external_buffer = !package_.glb && package_.binary.size() != 0;
+    auto images = package_.embedded ? std::span<std::string>{} : std::span{package_.image_uris};
+    auto plan =
+        files_.plan_replacements(path_, external_buffer ? &package_.buffer_uri : nullptr, images);
+    if (!plan)
+        reject_input(plan.error());
+    return plan;
+}
+
 Result<void> ExportFileWriter::advance_json_staging()
 {
     if (!json_stream_.is_open()) {
-        if (package_.binary.size() != 0) {
-            const auto uri = file_path::from_utf8(package_.buffer_uri);
-            if (!uri)
-                return uri.error();
-            auto path = package_.binary.take_path();
-            if (!path)
-                return path.error();
-            files_.adopt(path_.parent_path() / uri.value(), std::move(path).value());
-        }
         const auto path = files_.stage(path_);
         if (!path)
             return path.error();

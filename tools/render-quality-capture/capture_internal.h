@@ -30,8 +30,10 @@ struct Options final {
     std::filesystem::path output;
     std::filesystem::path metadata;
     elf3d::RenderShadingMode shading = elf3d::RenderShadingMode::standard;
+    elf3d::RenderStyleOptions style;
     elf3d::BasicLighting lighting;
     elf3d::EnvironmentLighting environment;
+    EnvironmentPreset environment_preset = default_environment_preset;
     elf3d::DisplayTransform display;
     bool validate_material = false;
 };
@@ -47,6 +49,7 @@ struct CaptureScene final {
 };
 
 [[nodiscard]] std::string path_to_utf8(const std::filesystem::path& path);
+[[nodiscard]] std::string_view lightmap_mode_name(LightmapMode mode) noexcept;
 [[nodiscard]] std::optional<Options> parse_options(int count, char** values);
 void print_usage();
 [[nodiscard]] elf3d::Float4x4

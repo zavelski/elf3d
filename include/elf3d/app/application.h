@@ -41,6 +41,7 @@ struct ApplicationOptions {
     Extent2D initial_window_extent{1600, 900};
     PresentationMode presentation_mode = PresentationMode::synchronized;
     ApplicationWindowVisibility initial_visibility = ApplicationWindowVisibility::visible;
+    bool force_d24_depth_buffer = false;
 };
 
 struct GraphicsContextSnapshot {
@@ -59,6 +60,7 @@ struct GraphicsContextSnapshot {
     std::int32_t samples = 0;
     std::int32_t maximum_texture_extent = 0;
     bool default_framebuffer_srgb = false;
+    bool viewport_uses_reversed_z = false;
 };
 
 class ApplicationContext final {

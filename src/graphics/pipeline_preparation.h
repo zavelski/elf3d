@@ -17,12 +17,13 @@ struct AuxiliaryGraphicsStatus {
     bool picking_ready = false;
     bool overlay_ready = false;
     bool display_resolve_ready = false;
+    bool ambient_occlusion_ready = false;
     bool retirement_pending = false;
     std::optional<ShaderPipelineKind> preparing;
     [[nodiscard]] bool complete() const noexcept
     {
-        return picking_ready && overlay_ready && display_resolve_ready && !retirement_pending &&
-               !preparing;
+        return picking_ready && overlay_ready && display_resolve_ready && ambient_occlusion_ready &&
+               !retirement_pending && !preparing;
     }
 };
 // Context-thread exclusive shader/program owner. Small shader strings are owned;

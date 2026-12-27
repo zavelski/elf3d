@@ -126,7 +126,7 @@ Result<std::vector<std::byte>> decode_base64(std::string_view payload)
     }
     if (result.size() > image::maximum_encoded_bytes) {
         return Error{ErrorCode::image_resource_limit_exceeded,
-                     "Decoded image data URI exceeds the 64 MiB encoded-byte limit"};
+                     "Decoded image data URI exceeds the 128 MiB encoded-byte limit"};
     }
     return result;
 }

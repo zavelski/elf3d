@@ -11,7 +11,7 @@
 namespace elf3d::model::detail {
 
 inline constexpr std::size_t model_maximum_image_bytes = 256ULL * 1024ULL * 1024ULL;
-inline constexpr std::size_t model_maximum_source_image_bytes = 64ULL * 1024ULL * 1024ULL;
+inline constexpr std::size_t model_maximum_source_image_bytes = 128ULL * 1024ULL * 1024ULL;
 
 [[nodiscard]] bool png_source_bytes_match(std::span<const std::byte> bytes) noexcept
 {
@@ -96,8 +96,19 @@ inline constexpr std::size_t model_maximum_source_image_bytes = 64ULL * 1024ULL 
     return width * height * 4U;
 }
 
-[[nodiscard]] Result<void>
-validate_image_description(const ModelImageDescription& description) noexcept
+namespace {
+[[nodiscard]] bool valid_pixel_storage(const ModelImageDescription& description,
+                                       std::size_t expected, bool deferred) noexcept
+{
+    if (!deferred)
+        return description.pixels.size() == expected;
+    return description.pixels.empty() && (description.source_mime_type == ModelImageMimeType::png ||
+                                          description.source_mime_type == ModelImageMimeType::jpeg);
+}
+} // namespace
+
+[[nodiscard]] Result<void> validate_image_description(const ModelImageDescription& description,
+                                                      bool deferred) noexcept
 {
     if (description.source_mime_type == ModelImageMimeType::exr) {
         if (description.width != 0U || description.height != 0U || !description.pixels.empty() ||
@@ -113,9 +124,8 @@ validate_image_description(const ModelImageDescription& description) noexcept
     if (!expected_bytes) {
         return expected_bytes.error();
     }
-    if (description.pixels.size() != expected_bytes.value()) {
-        return Error{ErrorCode::invalid_argument, "Image pixels must be tightly packed RGBA8 rows"};
-    }
+    if (!valid_pixel_storage(description, expected_bytes.value(), deferred))
+        return Error{ErrorCode::invalid_argument, "Invalid decoded or deferred image storage"};
     if (!source_bytes_match(description.source_mime_type, description.source_bytes)) {
         return Error{ErrorCode::invalid_argument,
                      "Image source bytes must be an optional matching PNG, JPEG, or TIFF stream"};

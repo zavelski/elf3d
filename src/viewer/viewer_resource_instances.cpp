@@ -1,4 +1,5 @@
 #include "viewer_document_browser.hpp"
+#include "viewer_selection_visibility.h"
 #include <new>
 
 namespace elf3d::viewer {
@@ -59,10 +60,9 @@ Result<void> apply_browser_resource_action(Scene& scene, Viewport& viewport,
     case BrowserResourceAction::show:
         return viewport.set_primitive_local_visibility(scene, instances.value(), true);
     case BrowserResourceAction::isolate:
-        if (const auto shown =
-                viewport.set_primitive_local_visibility(scene, instances.value(), true);
-            !shown)
-            return shown.error();
+        if (const auto valid = validate_primitive_isolation(scene, viewport, instances.value());
+            !valid)
+            return valid.error();
         return viewport.isolate_primitives(scene, instances.value());
     }
     return Error{ErrorCode::invalid_argument, "Unknown resource action"};
@@ -83,12 +83,14 @@ browser_resource_instances(const Scene& scene, const DocumentHierarchySnapshot& 
     return result;
 }
 Result<void>
-SelectionTool::resolve_browser_resources(Scene& scene, Viewport& viewport,
+SelectionTool::resolve_browser_selection(Scene& scene, Viewport& viewport,
                                          const DocumentHierarchySnapshot& index) noexcept
 {
     try {
+        if (const auto synced = synchronize(scene); !synced)
+            return synced.error();
         if (browser_domain_ != BrowserSelectionDomain::resources)
-            return {};
+            return resolve_object_feedback(scene, viewport);
         if (!resource_feedback_dirty_ && resource_feedback_hierarchy_ == scene.hierarchy_revision())
             return {};
         auto instances = browser_resource_instances(scene, index, browser_selection_);

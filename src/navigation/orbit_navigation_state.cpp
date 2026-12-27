@@ -690,7 +690,7 @@ OrbitNavigationController::prepare_fit(const scene::Storage& scene, EntityId cam
         direction = canonical_direction();
     }
 
-    const Result<Float4x4> old_matrix = scene.local_matrix(camera);
+    const Result<Double4x4> old_matrix = scene.precise_local_matrix(camera);
     if (!old_matrix) {
         return old_matrix.error();
     }

@@ -79,6 +79,10 @@ void visibility_step(DocumentBrowserState& state, const Scene& scene, const View
         cache.values.swap(cache.pending);
         cache.pending.clear();
         cache.phase = BrowserVisibilityCache::Phase::complete;
+        if (state.meshes.visibility_filter != BrowserVisibilityFilter::all)
+            state.meshes.dirty = true;
+        if (state.primitives.visibility_filter != BrowserVisibilityFilter::all)
+            state.primitives.dirty = true;
     }
 }
 } // namespace

@@ -14,6 +14,8 @@
 #include <string_view>
 #include <utility>
 
+int verify_node_precision(const std::filesystem::path& directory, std::string_view model);
+
 namespace {
 
 constexpr std::string_view metadata_fixture = R"json({
@@ -275,6 +277,36 @@ class TemporaryDirectory final {
            loaded.value().document.required_extensions().size() == 1U;
 }
 
+[[nodiscard]] int verify_string_extras(const TemporaryDirectory& temporary)
+{
+    std::string fixture{metadata_fixture};
+    const auto replace = [&](std::string_view before, std::string_view after) {
+        fixture.replace(fixture.find(before), before.size(), after);
+    };
+    constexpr std::string_view text = R"("note \"A\" \\ path")";
+    replace(R"({"tag":"asset"})", R"("123")");
+    replace(R"({"tag":"mesh"})", R"("")");
+    replace(R"({"tag":"node"})", R"("true")");
+    replace(R"({"tag":"primitive"})", text);
+    const auto matches = [&](elf3d::DocumentView view) {
+        return view.asset_metadata().extras_json == R"("123")" &&
+               view.mesh_at(0).value().metadata.extras_json == R"("")" &&
+               view.node_at(0).value().metadata.extras_json == R"("true")" &&
+               view.primitive_at(0).value().metadata.extras_json == text;
+    };
+    const auto source = temporary.path() / "strings.gltf";
+    if (!write_text(source, fixture))
+        return 81;
+    const auto input = elf3d::load_document(source.string());
+    if (!input || !matches(input.value().document.view()))
+        return 82;
+    const auto output = (temporary.path() / "strings.glb").string();
+    if (!elf3d::save_document(output, input.value().document.view()))
+        return 83;
+    const auto reopened = elf3d::load_document(output);
+    return reopened && matches(reopened.value().document.view()) ? 0 : 84;
+}
+
 [[nodiscard]] int verify_preserved_metadata(const TemporaryDirectory& temporary,
                                             const elf3d::LoadedDocument& loaded)
 {
@@ -313,7 +345,7 @@ class TemporaryDirectory final {
     if (!node) {
         return 6;
     }
-    elf3d::Float4x4 changed = node.value().local_matrix;
+    auto changed = node.value().local_matrix;
     changed.elements = {0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 1};
     if (!document.set_node_matrix(node.value().id, changed) ||
         document.preserved_metadata_stale()) {
@@ -591,9 +623,11 @@ int elf3d_gltf_metadata_round_trip_test()
         return preserved;
     }
     for (const int result :
-         {verify_volume_validation(loaded.value().document), verify_infinite_volume(temporary),
-          verify_material_clones(temporary), verify_reverse_containers(temporary),
-          verify_required_identity_pruning(temporary), verify_invalid_names(temporary)}) {
+         {verify_node_precision(temporary.path(), metadata_fixture),
+          verify_string_extras(temporary), verify_volume_validation(loaded.value().document),
+          verify_infinite_volume(temporary), verify_material_clones(temporary),
+          verify_reverse_containers(temporary), verify_required_identity_pruning(temporary),
+          verify_invalid_names(temporary)}) {
         if (result != 0) {
             return result;
         }

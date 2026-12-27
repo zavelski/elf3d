@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <iostream>
+#include <optional>
 
 namespace {
 using namespace elf3d;
@@ -96,10 +97,12 @@ int verify_ordering()
     return verify_reverse_order(scene, camera.value(), entity, primitives);
 }
 
-int bind_optical_scene(scene::Storage& scene, std::array<PrimitiveId, 2> primitives,
+int bind_optical_scene(scene::Storage& scene, std::array<PrimitiveId, 4> primitives,
                        EntityId& model_entity, EntityId& camera_entity)
 {
-    auto model = scene.create_entity(), camera = scene.create_perspective_camera({});
+    PerspectiveCameraDescription optics;
+    optics.near_plane = .025F;
+    auto model = scene.create_entity(), camera = scene.create_perspective_camera(optics);
     if (!model || !camera || !scene.set_model_document_primitives(model.value(), primitives))
         return 10;
     Float4x4 matrix;
@@ -111,63 +114,96 @@ int bind_optical_scene(scene::Storage& scene, std::array<PrimitiveId, 2> primiti
     return 0;
 }
 
+std::optional<std::array<PrimitiveId, 4>>
+create_optical_primitives(Document& document, const ModelMaterialDescription& rough)
+{
+    ModelMaterialDescription smooth;
+    smooth.transmission = ModelTransmissionDescription{1};
+    smooth.metallic_factor = smooth.roughness_factor = 0;
+    ModelMaterialDescription blend;
+    blend.alpha_mode = AlphaMode::blend;
+    const std::array materials{rough, smooth, blend, ModelMaterialDescription{}};
+    constexpr std::array depths{0.0F, 1.0F, -1.0F, -2.0F};
+    std::array<PrimitiveId, 4> primitives;
+    const auto mesh = document.create_mesh();
+    if (!mesh)
+        return {};
+    for (std::size_t i = 0; i < primitives.size(); ++i) {
+        const auto material = document.create_material(materials[i]);
+        if (!material)
+            return {};
+        const auto primitive =
+            document.create_primitive(mesh.value(), material.value(), quad(depths[i]));
+        if (!primitive)
+            return {};
+        primitives[i] = primitive.value();
+    }
+    return primitives;
+}
+
+ModelMaterialDescription rough_optical_material(TextureId texture)
+{
+    ModelMaterialDescription description;
+    description.metallic_factor = 0;
+    description.ior = 0;
+    description.specular_color_factor = {30, 2, .5F};
+    description.base_color_texture = texture;
+    description.normal_texture = texture;
+    description.specular_texture = description.specular_color_texture = texture;
+    description.specular_texture_mapping.texcoord_set = 1;
+    description.transmission = ModelTransmissionDescription{1, texture, {1}};
+    description.volume =
+        ModelVolumeDescription{1, texture, {1}, .3F, {.007843F, .007843F, .007843F}};
+    description.clearcoat = ModelClearcoatDescription{};
+    auto& coat = *description.clearcoat;
+    coat.factor = .7F;
+    coat.roughness_factor = .2F;
+    coat.texture = coat.roughness_texture = coat.normal_texture = texture;
+    coat.normal_texture_mapping.texcoord_set = 1;
+    coat.normal_scale = .4F;
+    return description;
+}
+
 int prepare_optical_scene(scene::Storage& scene, EntityId& model_entity, EntityId& camera_entity)
 {
     Document document;
     const std::array<std::byte, 4> pixel{std::byte{64}, std::byte{128}, std::byte{192},
                                          std::byte{32}};
-    auto image = document.create_image({1, 1, PixelFormat::rgba8_unorm, pixel});
-    auto sampler = document.create_sampler();
+    const auto image = document.create_image({1, 1, PixelFormat::rgba8_unorm, pixel});
+    const auto sampler = document.create_sampler();
     if (!image || !sampler)
         return 10;
-    auto texture = document.create_texture({image.value(), sampler.value()});
+    const auto texture = document.create_texture({image.value(), sampler.value()});
     if (!texture)
         return 10;
-    ModelMaterialDescription description;
-    description.metallic_factor = 0;
-    description.ior = 0;
-    description.specular_color_factor = {30, 2, .5F};
-    description.base_color_texture = texture.value();
-    description.normal_texture = texture.value();
-    description.specular_texture = description.specular_color_texture = texture.value();
-    description.specular_texture_mapping.texcoord_set = 1;
-    description.transmission = ModelTransmissionDescription{1, texture.value(), {1}};
-    description.volume =
-        ModelVolumeDescription{1, texture.value(), {1}, .3F, {.007843F, .007843F, .007843F}};
-    description.clearcoat = ModelClearcoatDescription{};
-    auto& coat = *description.clearcoat;
-    coat.factor = .7F;
-    coat.roughness_factor = .2F;
-    coat.texture = coat.roughness_texture = coat.normal_texture = texture.value();
-    coat.normal_texture_mapping.texcoord_set = 1;
-    coat.normal_scale = .4F;
-    auto material = document.create_material(description), opaque = document.create_material();
-    auto mesh = document.create_mesh();
-    if (!material || !opaque || !mesh)
+    const auto primitives =
+        create_optical_primitives(document, rough_optical_material(texture.value()));
+    if (!primitives || !scene.set_document(std::move(document)))
         return 10;
-    auto glass = document.create_primitive(mesh.value(), material.value(), quad(0));
-    auto background = document.create_primitive(mesh.value(), opaque.value(), quad(-1));
-    if (!glass || !background || !scene.set_document(std::move(document)))
-        return 10;
-    return bind_optical_scene(scene, {glass.value(), background.value()}, model_entity,
-                              camera_entity);
+    return bind_optical_scene(scene, primitives.value(), model_entity, camera_entity);
 }
 bool verify_optical_draw(const FakeDeviceState& state)
 {
-    if (state.indexed_batch_count != 1 || state.draws.size() != 2 ||
-        state.draw_transmission_presence.size() != 2)
+    if (state.indexed_batch_count != 1 || state.draws.size() != 4 ||
+        state.draw_transmission_presence.size() != 4)
         return false;
-    const auto& draw = state.draws[1];
-    const std::array<bool, 10> checks{!state.draws[0].optical_queue,
-                                      draw.optical_queue,
-                                      draw.alpha_mode == AlphaMode::opaque,
-                                      draw.ior == 0,
-                                      draw.specular_color_factor.x == 30,
-                                      !draw.clearcoat_uses_tangent_basis,
-                                      draw.texture_mappings[11].texcoord_set == 1,
-                                      state.texture_upload_count == 3,
-                                      !state.draw_transmission_presence[0],
-                                      state.draw_transmission_presence[1]};
+    const auto& draw = state.draws[2];
+    const std::array checks{!state.draws[0].optical_queue,
+                            state.draws[1].alpha_mode == AlphaMode::blend,
+                            state.draws[3].roughness_factor == 0,
+                            state.draws[3].transmission_factor > 0,
+                            draw.optical_queue,
+                            draw.alpha_mode == AlphaMode::opaque,
+                            draw.ior == 0,
+                            draw.specular_color_factor.x == 30,
+                            !draw.clearcoat_uses_tangent_basis,
+                            draw.texture_mappings[11].texcoord_set == 1,
+                            state.texture_upload_count == 3,
+                            draw.camera_near_plane == .025F,
+                            !state.draw_transmission_presence[0],
+                            !state.draw_transmission_presence[1],
+                            state.draw_transmission_presence[2],
+                            !state.draw_transmission_presence[3]};
     return std::all_of(checks.begin(), checks.end(), [](bool value) { return value; });
 }
 int verify_independent_optical_target(renderer::Renderer& renderer, scene::Storage& scene,
@@ -208,7 +244,7 @@ int verify_optical_frame(const Result<RenderStatistics>& rendered, const FakeRen
         !verify_optical_draw(state))
         return 13;
     for (std::size_t i : {0U, 2U, 5U, 6U, 7U, 8U, 9U, 10U, 11U})
-        if (!state.draw_texture_presence[1][i])
+        if (!state.draw_texture_presence[2][i])
             return 14;
     if (state.texture_upload_count != 3)
         return 15; // LUT + shared image in linear/sRGB roles.

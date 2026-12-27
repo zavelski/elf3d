@@ -11,10 +11,17 @@
 namespace elf3d::gltf::exporter_detail {
 using namespace model::detail;
 namespace {
-[[nodiscard]] Result<void> validate_options(const OutputPath& path, ModelWriteOptions options)
+[[nodiscard]] auto output_extension(const OutputPath& path)
 {
-    const auto extension = path.extension().string();
-    if (extension != ".glb" && extension != ".gltf")
+    auto extension = path.extension().u8string();
+    for (auto& ch : extension)
+        if (ch >= u8'A' && ch <= u8'Z')
+            ch = static_cast<char8_t>(ch + (u8'a' - u8'A'));
+    return extension;
+}
+[[nodiscard]] Result<void> validate_options(std::u8string_view extension, ModelWriteOptions options)
+{
+    if (extension != u8".glb" && extension != u8".gltf")
         return Error{ErrorCode::unsupported_model_format,
                      "Document output paths must use a .gltf or .glb extension"};
     if (options.numeric_policy != ModelNumericWritePolicy::round_trip &&
@@ -41,7 +48,8 @@ ExportFileWriter::~ExportFileWriter() noexcept = default;
 Result<std::unique_ptr<ExportFileWriter>>
 ExportFileWriter::create(OutputPath path, WriteSourceDescription source, ModelWriteOptions options)
 {
-    if (const auto valid = validate_options(path, options); !valid)
+    const auto extension = output_extension(path);
+    if (const auto valid = validate_options(extension, options); !valid)
         return valid.error();
     auto metadata = ExportSourceMetadata::create(source);
     if (!metadata)
@@ -52,7 +60,7 @@ ExportFileWriter::create(OutputPath path, WriteSourceDescription source, ModelWr
     result->package_.document.metadata_owner = std::move(metadata).value();
     result->package_.document.preserved_metadata_dropped = source.preserved_metadata_stale;
     result->package_.numeric_policy = options.numeric_policy;
-    result->package_.glb = result->path_.extension() == ".glb";
+    result->package_.glb = extension == u8".glb";
     result->package_.embedded =
         options.image_policy == ModelImageWritePolicy::embedded ||
         (options.image_policy == ModelImageWritePolicy::automatic && result->package_.glb);

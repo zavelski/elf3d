@@ -249,8 +249,40 @@ elf3d::Result<elf3d::Document> verify_document_scene_ownership(elf3d::Engine& en
     return extract_original_document(created.value(), primitive, image);
 }
 
+elf3d::Result<void> verify_edge_visualizations(elf3d::Engine& engine)
+{
+    if (const auto edges = elf3d::test::verify_triangle_edges(engine); !edges)
+        return edges.error();
+    if (const auto wire = elf3d::test::verify_occluded_wireframe(engine); !wire)
+        return wire.error();
+    if (const auto hidden = elf3d::test::verify_hidden_edges(engine); !hidden)
+        return hidden.error();
+    if (const auto material = elf3d::test::verify_material_edges(engine); !material)
+        return material.error();
+    return elf3d::test::verify_edge_density(engine);
+}
+
+elf3d::Result<void> verify_visualizations(elf3d::Engine& engine)
+{
+    if (const auto checked = elf3d::test::verify_solid_visualization(engine); !checked)
+        return checked.error();
+    if (const auto checked = elf3d::test::verify_orientation_visualization(engine); !checked)
+        return checked.error();
+    if (const auto checked = elf3d::test::verify_uv_visualization(engine); !checked)
+        return checked.error();
+    if (const auto checked = elf3d::test::verify_normal_visualization(engine); !checked)
+        return checked.error();
+    if (const auto checked = elf3d::test::verify_unlit_visualization(engine); !checked)
+        return checked.error();
+    if (const auto checked = elf3d::test::verify_textured_visualization(engine); !checked)
+        return checked.error();
+    return verify_edge_visualizations(engine);
+}
+
 elf3d::Result<elf3d::PreparedSceneDocument> prepare_contract_survivor(elf3d::Engine& engine)
 {
+    if (const auto checked = verify_visualizations(engine); !checked)
+        return checked.error();
     if (const auto checked = elf3d::test::verify_primitive_visibility_contract(engine); !checked)
         return checked.error();
     if (const auto checked = elf3d::test::verify_runtime_hierarchy_contract(engine); !checked) {

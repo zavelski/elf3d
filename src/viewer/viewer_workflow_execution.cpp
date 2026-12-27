@@ -45,18 +45,27 @@ void report_load_failure(ViewerNotificationState& notifications, const std::stri
     return Error{ErrorCode::invalid_argument, message};
 }
 
-void clear_session_observers(const ViewerWorkflowContext& context)
+void clear_session_observers(const ViewerWorkflowContext& context, bool retain_frame = false)
 {
     context.arbiter.release(context.interaction_owner);
     context.interaction_region = {};
     context.viewport->cancel_interaction();
+    context.viewport->clear_selection();
+    context.viewport->clear_isolation();
+    context.viewport->clear_primitive_visibility();
+    context.viewport->clear_clipping();
     context.tools.clear_scene(context.scene.scene->id());
     context.tools.measurement().clear();
     context.rendering.retained_viewport_frame.reset();
     context.rendering.graphics_scene = {};
     context.rendering.graphics_report = {};
     context.rendering.graphics_error.reset();
-    context.rendering.framebuffer_valid = false;
+    if (!retain_frame) {
+        context.rendering.presentation = ViewerViewPresentation::live;
+        context.rendering.has_presented_image = false;
+        context.rendering.previous_view_notice.clear();
+    }
+    context.rendering.framebuffer_valid = retain_frame && context.rendering.has_presented_image;
     context.rendering.viewport_rendered_this_frame = false;
     context.rendering.statistics = {};
     context.rendering.view_dimensions = {};

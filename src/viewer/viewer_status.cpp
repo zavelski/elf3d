@@ -261,12 +261,12 @@ void draw_help_shortcuts()
     ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch, 2);
     ImGui::TableHeadersRow();
     help_shortcut("Left drag", "Orbit");
-    help_shortcut("Space + left drag", "Look around from the current position");
+    help_shortcut("Space or a movement key + left drag", "Turn at the current camera position");
     help_shortcut("X + left drag / middle drag", "Pan (right drag pans more slowly)");
     help_shortcut("Z + left drag / mouse wheel", "Dolly");
-    help_shortcut("Mouse button + W/S, A/D, Q/E", "Move forward/back, sideways, or along world Y");
+    help_shortcut("W/S, A/D, Q/E", "Move forward/back, sideways, or along world Y");
     help_shortcut("F / Shift+F / Home", "Fit visible content / Frame Selected / Reset camera");
-    help_shortcut("S / M", "Select tool / Measure Distance tool");
+    help_shortcut("Shift+S / M", "Select tool / Measure Distance tool");
     help_shortcut("Ctrl+click in 3D View",
                   "Replace selection; Ctrl+Shift+click toggles membership");
     help_shortcut("Shift+click in 3D View", "Hide the visible geometry under the pointer");
@@ -275,7 +275,8 @@ void draw_help_shortcuts()
     help_shortcut("Arrow keys, Home/End in browser", "Navigate rows; Shift extends the range");
     help_shortcut("Escape / Delete",
                   "Cancel incomplete measurement or clear selection / Clear measurement");
-    help_shortcut("Ctrl+S / Ctrl+Shift+S", "Save / Save As");
+    help_shortcut("Ctrl+O", "Open Model");
+    help_shortcut("Ctrl+S / Ctrl+Shift+S", "Save As");
     ImGui::EndTable();
 }
 void draw_model_limitations()
@@ -298,8 +299,8 @@ void draw_model_limitations()
         "Inspect the load report in Model Information for omissions and warnings.");
     ImGui::Spacing();
     ImGui::TextWrapped(
-        "Save and Save As write the whole current Document, including hidden and "
-        "unselected geometry. They do not export only the browser selection. "
+        "Save As writes the whole current Document, including hidden and "
+        "unselected geometry. It does not export only the browser selection. "
         "Supported-structure preservation does not mean byte-identical source files.");
 }
 void draw_help_diagnostics(const ViewerFrameContext& state)

@@ -6,6 +6,7 @@ namespace elf3d::backend::opengl::device_detail {
 [[nodiscard]] graphics::GraphicsPipelineDescription picking_program_sources() noexcept;
 [[nodiscard]] graphics::GraphicsPipelineDescription overlay_program_sources() noexcept;
 [[nodiscard]] graphics::GraphicsPipelineDescription display_program_sources() noexcept;
+[[nodiscard]] graphics::GraphicsPipelineDescription occlusion_program_sources() noexcept;
 [[nodiscard]] std::size_t auxiliary_uniform_count(ShaderPipelineKind kind) noexcept;
 void query_auxiliary_uniform(SharedShaderResources& candidate, ShaderPipelineKind kind,
                              std::size_t index, GLuint program) noexcept;

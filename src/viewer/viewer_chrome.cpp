@@ -1,4 +1,5 @@
 #include "viewer_chrome.hpp"
+#include "viewer_browser.hpp"
 #include "viewer_layout.hpp"
 
 #include "viewer_ui.hpp"
@@ -30,14 +31,27 @@ void build_file_menu(ViewerCommandDispatcher& commands)
 {
     if (!ImGui::BeginMenu("File"))
         return;
-    command_menu_item("Open...", nullptr, ShowOpenDialogCommand{}, commands);
-    command_menu_item("Save", "Ctrl+S", SaveModelCommand{}, commands);
-    command_menu_item("Save As...", "Ctrl+Shift+S", ShowSaveDialogCommand{}, commands);
+    command_menu_item("Open...", "Ctrl+O", ShowOpenDialogCommand{}, commands);
+    command_menu_item("Save As...", "Ctrl+S", ShowSaveDialogCommand{}, commands);
     ImGui::Separator();
     command_menu_item("Reload", nullptr, ReloadSceneCommand{}, commands);
     command_menu_item("Close Scene", nullptr, CloseSceneCommand{}, commands);
     ImGui::Separator();
     command_menu_item("Exit", nullptr, ExitViewerCommand{}, commands);
+    ImGui::EndMenu();
+}
+
+void build_graphics_menu(ViewerPreferencesState& preferences,
+                         const ViewerGraphicsDiagnosticsState& diagnostics)
+{
+    if (!ImGui::BeginMenu("Graphics"))
+        return;
+    if (ImGui::MenuItem("Force D24 depth buffer", nullptr, &preferences.force_d24_depth_buffer))
+        mark_viewer_preferences_changed(preferences);
+    tooltip("Use Window > Save Settings, then restart Viewer. Clearing this setting restores "
+            "automatic selection unless ELF3D_FORCE_D24=1 is set.");
+    ImGui::TextDisabled("Active viewport depth  %s",
+                        diagnostics.viewport_uses_reversed_z ? "Reversed-Z / D32F" : "D24");
     ImGui::EndMenu();
 }
 
@@ -55,17 +69,33 @@ void build_window_menu(ViewerFrameContext& state, ViewerCommandDispatcher& comma
     ImGui::MenuItem("Measurement", nullptr, &state.shell.show_measurement_panel);
     ImGui::MenuItem("Status Bar", nullptr, &state.shell.show_status_bar);
     build_viewer_appearance_menu(preferences);
-    if (ImGui::MenuItem("Reset Layout")) {
+    build_graphics_menu(preferences, state.diagnostics);
+    if (ImGui::MenuItem("Reset Dock Layout")) {
         commands.emit(ResetViewerLayoutCommand{});
     }
+    ImGui::Separator();
+    command_menu_item("Save Settings", nullptr, SaveViewerSettingsCommand{}, commands);
+    tooltip("Save current appearance, graphics, visualization, browser options and workspace "
+            "layout for "
+            "future launches. Changes are otherwise kept only for this session.");
+    command_menu_item("Reset Settings", nullptr, ResetViewerSettingsCommand{}, commands);
+    tooltip("Restore default appearance, graphics, visualization, browser options and workspace "
+            "layout. "
+            "Remove this Viewer's saved settings so future launches also start with defaults.");
+    if (preferences.requested_save)
+        ImGui::TextDisabled("Updating settings...");
+    else if (preferences.write_error)
+        ImGui::TextWrapped("Settings update failed: %s", preferences.write_error->message());
+    else if (preferences.saved_revision != 0)
+        ImGui::TextDisabled("Settings updated. Further changes require Save Settings.");
     ImGui::EndMenu();
 }
 
 void build_tools_menu(const ToolCoordinator& tools, ViewerCommandDispatcher& commands)
 {
     const auto active = tools.active_tool();
-    command_menu_item("Select", "S", ActivateViewerToolCommand{ViewerTool::selection}, commands,
-                      active == ViewerTool::selection);
+    command_menu_item("Select", "Shift+S", ActivateViewerToolCommand{ViewerTool::selection},
+                      commands, active == ViewerTool::selection);
     command_menu_item("Measure Distance", "M",
                       ActivateViewerToolCommand{ViewerTool::distance_measurement}, commands,
                       active == ViewerTool::distance_measurement);
@@ -184,10 +214,16 @@ void build_render_view_menu(ViewerFrameContext& state, Viewport& viewport,
     if (!ImGui::BeginMenu("View")) {
         return;
     }
-    command_menu_item("Standard PBR", nullptr, SetShadingModeCommand{RenderShadingMode::standard},
-                      commands, state.rendering.shading_mode == RenderShadingMode::standard);
-    command_menu_item("Unlit", nullptr, SetShadingModeCommand{RenderShadingMode::unlit}, commands,
-                      state.rendering.shading_mode == RenderShadingMode::unlit);
+    for (std::size_t index = 0; index < visualization_catalog.size(); ++index) {
+        const auto preset = static_cast<VisualizationPreset>(index);
+        command_menu_item(visualization_catalog[index].name.data(), nullptr,
+                          SetVisualizationPresetCommand{preset}, commands,
+                          state.rendering.visualization.active == preset);
+    }
+    if (ImGui::MenuItem("Rendering Settings...")) {
+        state.shell.show_rendering_panel = true;
+        state.shell.focus_rendering_panel = true;
+    }
     command_menu_item("Backface Culling", nullptr,
                       SetBackfaceCullingCommand{!state.rendering.backface_culling_enabled},
                       commands, state.rendering.backface_culling_enabled);
@@ -227,289 +263,24 @@ void tooltip(const char* text)
     }
 }
 
-constexpr float toolbar_button_frame_padding = 3.0F;
-constexpr float toolbar_button_vertical_margin = 7.0F;
-constexpr float toolbar_button_visual_center_offset = -0.5F;
-
-struct ToolbarButtonPalette {
-    ImVec4 button;
-    ImVec4 hovered;
-    ImVec4 active;
-};
-
-struct ToolbarButtonDescription {
-    const char* id = nullptr;
-    const char* tooltip = nullptr;
-    float icon_size = 0.0F;
-    bool active = false;
-    bool enabled = true;
-};
-
-[[nodiscard]] ToolbarButtonPalette toolbar_button_palette(bool enabled, bool selected) noexcept
-{
-    if (!enabled) {
-        return ToolbarButtonPalette{
-            ImVec4{0.70F, 0.76F, 0.76F, 0.30F},
-            ImVec4{0.70F, 0.76F, 0.76F, 0.30F},
-            ImVec4{0.70F, 0.76F, 0.76F, 0.30F},
-        };
-    }
-
-    if (selected) {
-        return ToolbarButtonPalette{
-            ImVec4{0.75F, 1.00F, 1.00F, 0.95F},
-            ImVec4{0.84F, 0.96F, 0.96F, 1.00F},
-            ImVec4{0.66F, 0.90F, 0.94F, 1.00F},
-        };
-    }
-
-    return ToolbarButtonPalette{
-        ImVec4{0.76F, 0.84F, 0.84F, 0.48F},
-        ImVec4{0.84F, 0.94F, 0.94F, 0.90F},
-        ImVec4{0.70F, 0.90F, 0.93F, 1.00F},
-    };
-}
-
-bool toolbar_button(const ToolbarIcons& icons, ToolbarIcon icon,
-                    const ToolbarButtonDescription& description)
-{
-    const ToolbarTexture& texture = icons.texture(icon);
-    const ImVec2 image_size{description.icon_size, description.icon_size};
-    const ImVec2 fallback_size{description.icon_size + 6.0F, description.icon_size + 6.0F};
-    const ImVec4 transparent{0.0F, 0.0F, 0.0F, 0.0F};
-    const ToolbarButtonPalette palette =
-        toolbar_button_palette(description.enabled, description.active);
-
-    ImGui::PushID(description.id);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
-                        ImVec2{toolbar_button_frame_padding, toolbar_button_frame_padding});
-    ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0F);
-    ImGui::PushStyleColor(ImGuiCol_Button, palette.button);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette.hovered);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette.active);
-    if (!description.enabled) {
-        ImGui::BeginDisabled();
-    }
-
-    const bool pressed =
-        texture.is_valid() ? ImGui::ImageButton("image", texture.texture_ref(), image_size,
-                                                ImVec2{0.0F, 0.0F}, ImVec2{1.0F, 1.0F}, transparent)
-                           : ImGui::Button("?", fallback_size);
-    if (!description.enabled) {
-        ImGui::EndDisabled();
-    }
-    tooltip(description.tooltip);
-    ImGui::PopStyleColor(3);
-    ImGui::PopStyleVar(2);
-    ImGui::PopID();
-    return description.enabled && pressed;
-}
-
-void toolbar_group_gap()
-{
-    ImGui::SameLine(0.0F, ImGui::GetStyle().ItemSpacing.x + 10.0F);
-}
-
-struct ToolbarContext {
-    ViewerFrameContext* state = nullptr;
-    const ToolbarIcons* icons = nullptr;
-    elf3d::Viewport* viewport = nullptr;
-    ToolCoordinator* tools = nullptr;
-    const ViewerCapabilitySnapshot* capabilities = nullptr;
-    ViewerCommandDispatcher* commands = nullptr;
-    float icon_size = 0.0F;
-};
-
-void toolbar_command_button(const ToolbarContext& context, ToolbarIcon icon,
-                            ToolbarButtonDescription description, ViewerCommand command)
-{
-    description.enabled = viewer_command_enabled(command, *context.capabilities);
-    if (toolbar_button(*context.icons, icon, description))
-        context.commands->emit(command);
-    if (!description.enabled &&
-        ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s\n%s", description.tooltip,
-                          viewer_command_disabled_reason(command, *context.capabilities));
-}
-void draw_toolbar_file_group(const ToolbarContext& context)
-{
-    toolbar_command_button(context, ToolbarIcon::open,
-                           {"open", "Open glTF or GLB", context.icon_size},
-                           ShowOpenDialogCommand{});
-    ImGui::SameLine();
-    toolbar_command_button(context, ToolbarIcon::save_as,
-                           {"save", "Save current Document (Ctrl+S)", context.icon_size},
-                           SaveModelCommand{});
-}
-
-enum class ViewModeGlyph { lit, unlit, house };
-void draw_view_glyph(ViewModeGlyph glyph, ImVec2 minimum, float size)
-{
-    auto* draw = ImGui::GetWindowDrawList();
-    const auto color = ImGui::GetColorU32(ImGuiCol_Text);
-    const float x = minimum.x + size * 0.23F, y = minimum.y + size * 0.23F;
-    const float edge = size * 0.54F;
-    if (glyph == ViewModeGlyph::lit) {
-        draw->AddCircle({x + edge / 2, y + edge / 2}, edge / 2, color, 16, 1.5F);
-        draw->AddLine({x, y + edge / 2}, {x + edge, y + edge / 2}, color);
-        draw->AddLine({x + edge / 2, y}, {x + edge / 2, y + edge}, color);
-    } else if (glyph == ViewModeGlyph::unlit) {
-        draw->AddRectFilled({x, y}, {x + edge, y + edge}, color, 2);
-    } else {
-        draw->AddTriangle({x, y + edge / 2}, {x + edge / 2, y}, {x + edge, y + edge / 2}, color);
-        draw->AddRect({x + edge * 0.15F, y + edge / 2}, {x + edge * 0.85F, y + edge}, color);
-    }
-}
-void view_mode_button(const ToolbarContext& context, const ToolbarButtonDescription& description,
-                      ViewerCommand command, ViewModeGlyph glyph)
-{
-    const bool enabled = viewer_command_enabled(command, *context.capabilities);
-    const auto palette = toolbar_button_palette(enabled, description.active);
-    ImGui::PushID(description.id);
-    ImGui::PushStyleColor(ImGuiCol_Button, palette.button);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette.hovered);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette.active);
-    ImGui::BeginDisabled(!enabled);
-    const float size = context.icon_size + 2 * toolbar_button_frame_padding;
-    const bool pressed = ImGui::Button("##view-mode", {size, size});
-    const auto minimum = ImGui::GetItemRectMin();
-    draw_view_glyph(glyph, minimum, size);
-    if (description.active)
-        ImGui::GetWindowDrawList()->AddRect(minimum, ImGui::GetItemRectMax(),
-                                            ImGui::GetColorU32(ImGuiCol_CheckMark), 2.0F, 2.0F);
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s%s%s", description.tooltip, enabled ? "" : "\n",
-                          enabled ? ""
-                                  : viewer_command_disabled_reason(command, *context.capabilities));
-    if (pressed && enabled)
-        context.commands->emit(std::move(command));
-    ImGui::PopStyleColor(3);
-    ImGui::PopID();
-}
-void draw_toolbar_view_group(const ToolbarContext& context)
-{
-    view_mode_button(context,
-                     {"view-pbr", "Standard PBR", context.icon_size,
-                      context.state->rendering.shading_mode == RenderShadingMode::standard},
-                     SetShadingModeCommand{RenderShadingMode::standard}, ViewModeGlyph::lit);
-    ImGui::SameLine();
-    view_mode_button(context,
-                     {"view-unlit", "Unlit", context.icon_size,
-                      context.state->rendering.shading_mode == RenderShadingMode::unlit},
-                     SetShadingModeCommand{RenderShadingMode::unlit}, ViewModeGlyph::unlit);
-}
-void draw_toolbar_camera_group(const ToolbarContext& context)
-{
-    toolbar_command_button(context, ToolbarIcon::fit_view,
-                           {"fit-view", "Fit visible content", context.icon_size},
-                           FitViewCommand{});
-    ImGui::SameLine();
-    toolbar_command_button(context, ToolbarIcon::reset_camera,
-                           {"reset-camera", "Reset camera", context.icon_size}, ResetViewCommand{});
-}
-
-void draw_toolbar_tool_group(const ToolbarContext& context)
-{
-    const auto active = context.tools->active_tool();
-    toolbar_command_button(
-        context, ToolbarIcon::select,
-        {"select", "Selection tool", context.icon_size, active == ViewerTool::selection},
-        ActivateViewerToolCommand{ViewerTool::selection});
-    ImGui::SameLine();
-    toolbar_command_button(context, ToolbarIcon::measure,
-                           {"measure", "Distance measurement tool", context.icon_size,
-                            active == ViewerTool::distance_measurement},
-                           ActivateViewerToolCommand{ViewerTool::distance_measurement});
-}
-
-void draw_toolbar_visibility_group(const ToolbarContext& context)
-{
-    toolbar_command_button(
-        context, ToolbarIcon::hide_selected,
-        {"hide-selected", "Hide selected objects or instances", context.icon_size},
-        SetSelectionVisibilityCommand{false});
-    ImGui::SameLine();
-    toolbar_command_button(
-        context, ToolbarIcon::show_selected,
-        {"show-selected", "Show selected objects or instances", context.icon_size},
-        SetSelectionVisibilityCommand{true});
-    ImGui::SameLine();
-    toolbar_command_button(
-        context, ToolbarIcon::isolate_selected,
-        {"isolate-selected", "Isolate selected objects or instances", context.icon_size},
-        IsolateSelectionCommand{});
-    ImGui::SameLine();
-    toolbar_command_button(context, ToolbarIcon::show_all,
-                           {"show-all", "Show all objects", context.icon_size},
-                           ShowAllEntitiesCommand{});
-}
-
-void draw_toolbar_content(const ToolbarContext& context, float button_size)
-{
-    ImGui::SetCursorPosY((context.state->shell.toolbar_height - button_size) * 0.5F +
-                         toolbar_button_visual_center_offset);
-    draw_toolbar_file_group(context);
-    toolbar_group_gap();
-    draw_toolbar_view_group(context);
-    toolbar_group_gap();
-    draw_toolbar_camera_group(context);
-    toolbar_group_gap();
-    draw_toolbar_tool_group(context);
-    toolbar_group_gap();
-    draw_toolbar_visibility_group(context);
-    toolbar_group_gap();
-    toolbar_command_button(context, ToolbarIcon::reset_layout,
-                           {"reset-layout", "Reset dock layout", context.icon_size},
-                           ResetViewerLayoutCommand{});
-}
-
-void build_toolbar(const ToolbarBuildContext& build)
-{
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float base_toolbar_height =
-        std::max(ImGui::GetFrameHeight() * 1.5F, build.state.shell.main_menu_height * 1.6F);
-    const float icon_size = base_toolbar_height * 45.0F / 55.0F;
-    const float button_size = icon_size + 2.0F * toolbar_button_frame_padding;
-    build.state.shell.toolbar_height =
-        std::max(base_toolbar_height, button_size + 2.0F * toolbar_button_vertical_margin);
-    ImGui::SetNextWindowPos(
-        ImVec2{viewport->Pos.x, viewport->Pos.y + build.state.shell.main_menu_height});
-    ImGui::SetNextWindowSize(ImVec2{viewport->Size.x, build.state.shell.toolbar_height});
-    ImGui::SetNextWindowViewport(viewport->ID);
-    constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
-                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                                       ImGuiWindowFlags_NoScrollbar;
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{6.0F, 0.0F});
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2{3.0F, 0.0F});
-    if (ImGui::Begin("##Elf3DToolbar", nullptr, flags)) {
-        const ToolbarContext toolbar{&build.state, &build.icons,        &build.viewport,
-                                     &build.tools, &build.capabilities, &build.commands,
-                                     icon_size};
-        draw_toolbar_content(toolbar, button_size);
-    }
-    ImGui::End();
-    ImGui::PopStyleVar(2);
-}
-
 struct DockLayoutNodes {
     ImGuiID center = 0;
     ImGuiID right = 0;
     ImGuiID right_bottom = 0;
 };
 
-[[nodiscard]] DockLayoutNodes initialize_default_dock_layout(ImGuiID dockspace_id,
-                                                             ImVec2 dockspace_size)
+[[nodiscard]] DockLayoutNodes
+initialize_default_dock_layout(ImGuiID dockspace_id, ImVec2 dockspace_size, float right_fraction)
 {
     ImGui::DockBuilderRemoveNode(dockspace_id);
     ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
     ImGui::DockBuilderSetNodeSize(dockspace_id, dockspace_size);
 
     ImGuiID center = dockspace_id;
-    ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, side_dock_width_fraction,
-                                                nullptr, &center);
-    ImGuiID right_bottom =
-        ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.28F, nullptr, &right);
+    ImGuiID right =
+        ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, right_fraction, nullptr, &center);
+    const ImGuiID right_bottom =
+        ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.32F, nullptr, &right);
 
     ImGui::DockBuilderDockWindow("3D View", center);
     ImGui::DockBuilderDockWindow("Model Information", center);
@@ -520,6 +291,18 @@ struct DockLayoutNodes {
     ImGui::DockBuilderDockWindow("Navigation Settings", right_bottom);
     ImGui::DockBuilderFinish(dockspace_id);
     return DockLayoutNodes{center, right, right_bottom};
+}
+
+[[nodiscard]] float reset_dock_width_fraction(const ViewerShellState& shell, ImVec2 size)
+{
+    const auto* right = ImGui::DockBuilderGetNode(shell.dock_right_id);
+    if (!right || right->Size.x <= 0 || !shell.dock_layout_initialized)
+        return side_dock_width_fraction;
+    // Keep the actual column width, including a user-adjusted splitter, rather
+    // than widening it to a fresh percentage after maximizing the window.
+    const float available = std::max(1.0F, size.x - ImGui::GetStyle().DockingSeparatorSize);
+    const float minimum = std::min(0.5F, ImGui::GetStyle().WindowMinSize.x / available);
+    return std::clamp(right->Size.x / available, minimum, 1.0F - minimum);
 }
 
 void set_default_dock(ImGuiID dock_id, bool force)
@@ -592,6 +375,10 @@ void draw_compact_tab_close_buttons(ImGuiDockNode* node)
 
 ImGuiID build_main_dockspace(ViewerFrameContext& state)
 {
+    if (state.shell.reset_all_layout_settings) {
+        reset_viewer_layout_settings();
+        state.shell.reset_all_layout_settings = false;
+    }
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float status_height = state.shell.show_status_bar ? ImGui::GetFrameHeight() : 0.0F;
     const float top = state.shell.main_menu_height + state.shell.toolbar_height;
@@ -611,8 +398,9 @@ ImGuiID build_main_dockspace(ViewerFrameContext& state)
         ImGui::DockBuilderGetNode(dockspace_id) == nullptr) {
         const ImVec2 dockspace_size = ImGui::GetContentRegionAvail();
         if (dockspace_size.x > 0.0F && dockspace_size.y > 0.0F) {
-            const DockLayoutNodes nodes =
-                initialize_default_dock_layout(dockspace_id, dockspace_size);
+            const DockLayoutNodes nodes = initialize_default_dock_layout(
+                dockspace_id, dockspace_size,
+                reset_dock_width_fraction(state.shell, dockspace_size));
             state.shell.dock_center_id = nodes.center;
             state.shell.dock_right_id = nodes.right;
             state.shell.dock_right_bottom_id = nodes.right_bottom;

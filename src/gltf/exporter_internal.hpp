@@ -140,11 +140,14 @@ class BinaryBuilder final {
         if (!range) {
             return range.error();
         }
-        for (const Float3 value : values) {
-            append_float(value.x);
-            append_float(value.y);
-            append_float(value.z);
-        }
+        if constexpr (std::endian::native == std::endian::little && sizeof(Float3) == 12)
+            data_.append(std::as_bytes(values));
+        else
+            for (const Float3 value : values) {
+                append_float(value.x);
+                append_float(value.y);
+                append_float(value.z);
+            }
         return completed(range.value());
     }
 
@@ -154,10 +157,13 @@ class BinaryBuilder final {
         if (!range) {
             return range.error();
         }
-        for (const Float2 value : values) {
-            append_float(value.x);
-            append_float(value.y);
-        }
+        if constexpr (std::endian::native == std::endian::little && sizeof(Float2) == 8)
+            data_.append(std::as_bytes(values));
+        else
+            for (const Float2 value : values) {
+                append_float(value.x);
+                append_float(value.y);
+            }
         return completed(range.value());
     }
 
@@ -167,12 +173,15 @@ class BinaryBuilder final {
         if (!range) {
             return range.error();
         }
-        for (const Color4 value : values) {
-            append_float(value.red);
-            append_float(value.green);
-            append_float(value.blue);
-            append_float(value.alpha);
-        }
+        if constexpr (std::endian::native == std::endian::little && sizeof(Color4) == 16)
+            data_.append(std::as_bytes(values));
+        else
+            for (const Color4 value : values) {
+                append_float(value.red);
+                append_float(value.green);
+                append_float(value.blue);
+                append_float(value.alpha);
+            }
         return completed(range.value());
     }
 
@@ -182,12 +191,15 @@ class BinaryBuilder final {
         if (!range) {
             return range.error();
         }
-        for (const Float4 value : values) {
-            append_float(value.x);
-            append_float(value.y);
-            append_float(value.z);
-            append_float(value.w);
-        }
+        if constexpr (std::endian::native == std::endian::little && sizeof(Float4) == 16)
+            data_.append(std::as_bytes(values));
+        else
+            for (const Float4 value : values) {
+                append_float(value.x);
+                append_float(value.y);
+                append_float(value.z);
+                append_float(value.w);
+            }
         return completed(range.value());
     }
 
@@ -195,14 +207,13 @@ class BinaryBuilder final {
     {
         std::uint32_t maximum = 0U;
         for (const std::uint32_t value : values) {
-            if (value > maximum) {
-                maximum = value;
-            }
+            maximum = std::max(maximum, value);
         }
 
-        if (maximum == std::numeric_limits<std::uint32_t>::max())
+        if (maximum == std::numeric_limits<std::uint32_t>::max()) {
             return Error{ErrorCode::mesh_index_out_of_range,
                          "Index uses reserved primitive restart"};
+        }
         const std::uint32_t component_type = index_component_type(maximum);
         const std::size_t stride =
             component_type == 5121U ? 1U : (component_type == 5123U ? 2U : 4U);
@@ -211,6 +222,7 @@ class BinaryBuilder final {
         if (!range) {
             return range.error();
         }
+
         for (const std::uint32_t value : values) {
             if (component_type == 5121U) {
                 data_.append_byte(static_cast<std::byte>(value));
@@ -220,6 +232,7 @@ class BinaryBuilder final {
                 append_uint32(value);
             }
         }
+
         const auto written = data_.status();
         return written ? Result<EncodedIndexRange>{EncodedIndexRange{range.value(), component_type}}
                        : Result<EncodedIndexRange>{written.error()};

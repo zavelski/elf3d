@@ -16,44 +16,26 @@ class ImagePayload final {
   public:
     ImagePayload() noexcept = default;
 
-    [[nodiscard]] static ImagePayload copy(std::span<const std::byte> pixels,
-                                           std::span<const std::byte> source)
+    [[nodiscard]] static ImagePayload copy(std::span<const std::byte> bytes)
+    {
+        return adopt({bytes.begin(), bytes.end()});
+    }
+
+    [[nodiscard]] static ImagePayload adopt(std::vector<std::byte>&& bytes)
     {
         ImagePayload result;
-        result.bytes_ = std::make_shared<const Bytes>(
-            Bytes{{pixels.begin(), pixels.end()}, {source.begin(), source.end()}});
+        if (!bytes.empty())
+            result.bytes_ = std::make_shared<const Bytes>(std::move(bytes));
         return result;
     }
 
-    [[nodiscard]] static ImagePayload adopt(std::vector<std::byte>&& pixels,
-                                            std::vector<std::byte>&& source)
+    [[nodiscard]] std::span<const std::byte> bytes() const noexcept
     {
-        ImagePayload result;
-        result.bytes_ = std::make_shared<const Bytes>(Bytes{std::move(pixels), std::move(source)});
-        return result;
-    }
-
-    [[nodiscard]] ImagePayload independent_copy() const
-    {
-        return copy(pixels(), source_bytes());
-    }
-
-    [[nodiscard]] std::span<const std::byte> pixels() const noexcept
-    {
-        return bytes_ ? std::span<const std::byte>{bytes_->pixels} : std::span<const std::byte>{};
-    }
-
-    [[nodiscard]] std::span<const std::byte> source_bytes() const noexcept
-    {
-        return bytes_ ? std::span<const std::byte>{bytes_->source} : std::span<const std::byte>{};
+        return bytes_ ? std::span<const std::byte>{*bytes_} : std::span<const std::byte>{};
     }
 
   private:
-    struct Bytes {
-        std::vector<std::byte> pixels;
-        std::vector<std::byte> source;
-    };
-
+    using Bytes = std::vector<std::byte>;
     std::shared_ptr<const Bytes> bytes_;
 };
 

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <math/math.h>
+#include <renderer/renderer.h>
 
 namespace elf3d::viewport {
 
@@ -43,7 +44,7 @@ void OffscreenViewport::set_basic_lighting(const BasicLighting& lighting) noexce
                                       : 0.0F;
     lighting_.diffuse_intensity = std::isfinite(lighting.diffuse_intensity)
                                       ? std::clamp(lighting.diffuse_intensity, 0.0F, 10.0F)
-                                      : 2.0F;
+                                      : BasicLighting{}.diffuse_intensity;
     if (previous.direction != lighting_.direction || previous.color != lighting_.color ||
         previous.ambient_intensity != lighting_.ambient_intensity ||
         previous.diffuse_intensity != lighting_.diffuse_intensity) {
@@ -59,12 +60,23 @@ BasicLighting OffscreenViewport::basic_lighting() const noexcept
 void OffscreenViewport::set_environment_lighting(const EnvironmentLighting& lighting) noexcept
 {
     EnvironmentLighting sanitized;
-    sanitized.intensity =
-        std::isfinite(lighting.intensity) ? std::clamp(lighting.intensity, 0.0F, 8.0F) : 2.0F;
+    if (std::isfinite(lighting.intensity)) {
+        sanitized.intensity = std::clamp(lighting.intensity, 0.0F, 8.0F);
+    }
+    if (std::isfinite(lighting.screen_space_ao_strength)) {
+        sanitized.screen_space_ao_strength =
+            std::clamp(lighting.screen_space_ao_strength, 0.0F, 1.0F);
+    }
     if (std::isfinite(lighting.rotation_radians)) {
         constexpr float revolution = 6.28318530718F;
         sanitized.rotation_radians = std::remainder(lighting.rotation_radians, revolution);
     }
+    if (lighting.lightmap_mode <= LightmapMode::baked_pbr)
+        sanitized.lightmap_mode = lighting.lightmap_mode;
+    if (std::isfinite(lighting.lightmap_intensity))
+        sanitized.lightmap_intensity = std::clamp(lighting.lightmap_intensity, 0.0F, 4.0F);
+    if (std::isfinite(lighting.lightmap_exposure_ev))
+        sanitized.lightmap_exposure_ev = std::clamp(lighting.lightmap_exposure_ev, -16.0F, 16.0F);
     if (sanitized != environment_lighting_) {
         environment_lighting_ = sanitized;
         ++render_revision_;
@@ -74,6 +86,21 @@ void OffscreenViewport::set_environment_lighting(const EnvironmentLighting& ligh
 EnvironmentLighting OffscreenViewport::environment_lighting() const noexcept
 {
     return environment_lighting_;
+}
+
+void OffscreenViewport::set_environment_preset(EnvironmentPreset preset) noexcept
+{
+    if ((preset == EnvironmentPreset::palace || preset == EnvironmentPreset::studio ||
+         preset == EnvironmentPreset::interior) &&
+        preset != environment_preset_) {
+        environment_preset_ = preset;
+        ++render_revision_;
+    }
+}
+
+EnvironmentPreset OffscreenViewport::environment_preset() const noexcept
+{
+    return environment_preset_;
 }
 
 void OffscreenViewport::set_display_transform(const DisplayTransform& transform) noexcept
@@ -87,6 +114,9 @@ void OffscreenViewport::set_display_transform(const DisplayTransform& transform)
                                      transform.tone_mapping == ToneMappingMode::standard
                                  ? transform.tone_mapping
                                  : ToneMappingMode::standard;
+    sanitized.background_mode = transform.background_mode == BackgroundDisplayMode::fixed
+                                    ? BackgroundDisplayMode::fixed
+                                    : BackgroundDisplayMode::scene;
     if (sanitized != display_transform_) {
         display_transform_ = sanitized;
         if (render_target_ != nullptr) {
@@ -103,7 +133,7 @@ DisplayTransform OffscreenViewport::display_transform() const noexcept
 
 void OffscreenViewport::set_render_shading_mode(RenderShadingMode mode) noexcept
 {
-    if (mode != RenderShadingMode::standard && mode != RenderShadingMode::unlit) {
+    if (!renderer::valid_shading_mode(mode)) {
         mode = RenderShadingMode::standard;
     }
     if (shading_mode_ != mode) {
@@ -117,6 +147,25 @@ RenderShadingMode OffscreenViewport::render_shading_mode() const noexcept
     return shading_mode_;
 }
 
+Result<void> OffscreenViewport::set_render_style(const RenderStyleOptions& style) noexcept
+{
+    if (!renderer::valid_render_style(style))
+        return Error{ErrorCode::invalid_argument, "Invalid render style"};
+    if (render_style_ != style) {
+        render_style_ = style;
+        ++render_revision_;
+    }
+    return {};
+}
+RenderStyleOptions OffscreenViewport::render_style() const noexcept
+{
+    return render_style_;
+}
+
+bool OffscreenViewport::effective_backface_culling(RenderShadingMode mode) const noexcept
+{
+    return backface_culling_enabled_ && mode != RenderShadingMode::face_orientation;
+}
 void OffscreenViewport::set_backface_culling_enabled(bool enabled) noexcept
 {
     if (backface_culling_enabled_ != enabled) {

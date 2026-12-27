@@ -15,6 +15,7 @@
 #include <optional>
 #include <renderer/renderer.h>
 #include <scene/scene.h>
+#include <utility>
 #include <vector>
 
 namespace elf3d::renderer {
@@ -28,6 +29,8 @@ struct Renderer::Resources final {
 struct Renderer::DrawPacket {
     bool lit_textures_prepared = false;
     bool has_tangent_basis = false;
+    std::uint32_t texcoord_mask = 0;
+    std::uint64_t canonical_mesh_identity = 0;
     std::size_t mesh_index = 0;
     bool document_mesh = false;
     std::array<std::size_t, graphics::material_texture_count> texture_indices{};
@@ -35,6 +38,7 @@ struct Renderer::DrawPacket {
     std::array<bool, graphics::material_texture_count> document_images{};
     std::array<bool, graphics::material_texture_count> has_textures{};
     MaterialDescription material;
+    std::optional<float> lightmap_intensity;
 };
 
 struct Renderer::CacheState {
@@ -53,8 +57,8 @@ struct Renderer::CacheState {
 
     struct TextureVariant {
         [[nodiscard]] Result<TextureWorkStep>
-        prepare_step(graphics::Device& device, const graphics::TextureStorageDescription& storage,
-                     std::span<const std::byte> pixels, const TextureWorkBudget& budget);
+        prepare_step(graphics::Device& device, graphics::Texture2DDescription description,
+                     std::span<const std::byte> deferred_source, const TextureWorkBudget& budget);
         [[nodiscard]] Result<GraphicsRetirementStep>
         retire_unit(graphics::Device& device, const graphics::ResourceRetirementBudget& budget);
         TextureColorSpace color_space = TextureColorSpace::linear;
@@ -64,11 +68,13 @@ struct Renderer::CacheState {
         std::uint64_t accounted_bytes = 0;
         Extent2D extent;
         std::unique_ptr<TextureImagePreparation> preparation;
+        bool lightmap = false;
+        float lightmap_reference = 0;
         [[nodiscard]] bool matches(TextureColorSpace space,
                                    const scene::RuntimeTextureView& source) const noexcept
         {
             return color_space == space && sampler == source.sampler &&
-                   extent == Extent2D{source.width, source.height};
+                   extent == Extent2D{source.width, source.height} && lightmap == source.lightmap;
         }
     };
 
@@ -77,7 +83,8 @@ struct Renderer::CacheState {
     };
 
     struct EntityPackets {
-        std::map<std::uint32_t, DrawPacket> primitives;
+        // The baked and realtime bindings share meshes, but not material texture slots.
+        std::map<std::pair<std::uint32_t, bool>, DrawPacket> primitives;
     };
     using MeshEntries = std::map<std::size_t, MeshEntry>;
     using ImageEntries = std::map<std::size_t, ImageEntry>;

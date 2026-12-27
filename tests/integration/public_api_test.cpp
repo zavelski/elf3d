@@ -16,8 +16,22 @@ void verify_hierarchy_owner_contracts() noexcept
         std::declval<const elf3d::Scene&>(), 256)));
 }
 
+void verify_render_style_contracts() noexcept
+{
+    static_assert(static_cast<unsigned>(elf3d::GraphicsPreparationPhase::ready) == 19);
+    static_assert(static_cast<unsigned>(elf3d::ShaderPipelineKind::display_resolve) == 4);
+    static_assert(static_cast<unsigned>(elf3d::ShaderPreparationPhase::object_retirement) == 26);
+    static_assert(static_cast<unsigned>(elf3d::ShaderPreparationPhase::geometry_object) == 27);
+    static_assert(static_cast<unsigned>(elf3d::RenderShadingMode::standard) == 0);
+    static_assert(static_cast<unsigned>(elf3d::RenderShadingMode::unlit) == 1);
+    static_assert(static_cast<unsigned>(elf3d::RenderShadingMode::wireframe) == 4);
+    static_assert(std::is_trivially_copyable_v<elf3d::RenderStyleOptions>);
+    static_assert(noexcept(std::declval<elf3d::Viewport&>().set_render_style({})));
+}
+
 void verify_compile_time_contracts() noexcept
 {
+    verify_render_style_contracts();
     static_assert(sizeof(elf3d::Error) <= 256);
     static_assert(noexcept(std::declval<elf3d::Engine&>().~Engine()));
     static_assert(noexcept(std::declval<elf3d::Engine&>().create_scene()));
@@ -124,9 +138,11 @@ void verify_compile_time_contracts() noexcept
     const elf3d::EnvironmentLighting environment;
     const elf3d::DisplayTransform display;
     return lighting.direction == elf3d::Float3{-0.5F, -1.0F, -0.3F} &&
-           lighting.diffuse_intensity == 2.0F && lighting.ambient_intensity == 0.0F &&
-           environment.intensity == 2.0F && environment.rotation_radians == 0.0F &&
-           display.exposure_ev == 0.0F && display.tone_mapping == elf3d::ToneMappingMode::standard;
+           lighting.diffuse_intensity == 3.0F && lighting.ambient_intensity == 0.0F &&
+           environment.intensity == 1.35F && environment.rotation_radians == 0.0F &&
+           environment.screen_space_ao_strength == 0.35F && display.exposure_ev == 0.0F &&
+           display.tone_mapping == elf3d::ToneMappingMode::standard &&
+           display.background_mode == elf3d::BackgroundDisplayMode::scene;
 }
 
 [[nodiscard]] bool has_expected_scene_defaults() noexcept

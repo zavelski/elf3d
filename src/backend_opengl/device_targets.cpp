@@ -5,6 +5,7 @@
 #include <glad/gl.h>
 
 #include "device_display_shaders.hpp"
+#include "device_occlusion.h"
 #include "device_shared_preparation.h"
 
 #include <algorithm>
@@ -82,7 +83,8 @@ void delete_render_target_objects(const RenderTargetObjects& objects) noexcept
                                  objects.depth_renderbuffer);
 }
 
-void configure_render_target_textures(const RenderTargetObjects& objects, Extent2D extent) noexcept
+void configure_render_target_textures(const RenderTargetObjects& objects, Extent2D extent,
+                                      GLenum depth_format) noexcept
 {
     glBindTexture(GL_TEXTURE_2D, objects.linear_color_texture);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -102,7 +104,7 @@ void configure_render_target_textures(const RenderTargetObjects& objects, Extent
                  static_cast<GLsizei>(extent.height), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 
     glBindRenderbuffer(GL_RENDERBUFFER, objects.depth_renderbuffer);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, static_cast<GLsizei>(extent.width),
+    glRenderbufferStorage(GL_RENDERBUFFER, depth_format, static_cast<GLsizei>(extent.width),
                           static_cast<GLsizei>(extent.height));
 }
 
@@ -128,7 +130,8 @@ void configure_render_target_textures(const RenderTargetObjects& objects, Extent
     return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 }
 
-[[nodiscard]] Result<RenderTargetObjects> create_render_target_objects(Extent2D extent) noexcept
+[[nodiscard]] Result<RenderTargetObjects> create_render_target_objects(Extent2D extent,
+                                                                       GLenum depth_format) noexcept
 {
     AllocationStateGuard state_guard;
     RenderTargetObjects objects;
@@ -145,7 +148,7 @@ void configure_render_target_textures(const RenderTargetObjects& objects, Extent
                      "OpenGL failed to allocate viewport framebuffer objects"};
     }
 
-    configure_render_target_textures(objects, extent);
+    configure_render_target_textures(objects, extent, depth_format);
     if (!configure_render_framebuffer(objects)) {
         delete_render_target_objects(objects);
         return Error{ErrorCode::framebuffer_incomplete,
@@ -210,7 +213,8 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
                          "Viewport dimensions exceed the OpenGL texture-size limit"};
         }
 
-        Result<RenderTargetObjects> objects_result = create_render_target_objects(extent);
+        Result<RenderTargetObjects> objects_result =
+            create_render_target_objects(extent, state_->depth().format());
         if (!objects_result) {
             return objects_result.error();
         }
@@ -258,8 +262,11 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
 
         RenderStateGuard state_guard;
         configure_framebuffer_clear_state(framebuffer_, extent_);
-        glClearColor(color.red, color.green, color.blue, color.alpha);
-        glClearDepth(1.0);
+        background_color_ = color;
+        // Keep geometric coverage in HDR alpha. Resolve restores the requested
+        // background alpha; RGB and material blending retain the existing path.
+        glClearColor(color.red, color.green, color.blue, 0.0F);
+        glClearDepth(state_->depth().clear_value());
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         display_stale_ = true;
         return {};
@@ -271,6 +278,32 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
             display_transform_ = transform;
             display_stale_ = true;
         }
+    }
+
+    [[nodiscard]] Result<GLuint> prepare_occlusion() noexcept
+    {
+        if (occlusion_.surfaces == 0) {
+            const auto shader =
+                ensure_auxiliary_graphics(state_, ShaderPipelineKind::ambient_occlusion);
+            if (!shader)
+                return shader.error();
+            const auto created =
+                occlusion_.create(extent_, linear_color_texture_, depth_renderbuffer_);
+            if (!created)
+                return created.error();
+        }
+        return occlusion_.surfaces;
+    }
+
+    void composite_occlusion(Float2 projection, float strength) const noexcept
+    {
+        occlusion_.apply(state_->shared_resources().ambient_occlusion, extent_, framebuffer_,
+                         projection, strength);
+    }
+
+    [[nodiscard]] std::uint64_t ambient_occlusion_bytes() const noexcept override
+    {
+        return occlusion_.bytes(extent_);
     }
 
     [[nodiscard]] Result<graphics::Texture2D*> prepare_transmission_scene() noexcept override
@@ -341,6 +374,11 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
         return opengl_resource_token();
     }
 
+    [[nodiscard]] DepthRasterState depth() const noexcept
+    {
+        return state_->depth();
+    }
+
     [[nodiscard]] GLuint framebuffer() const noexcept
     {
         return framebuffer_;
@@ -384,6 +422,7 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
         }
 
         RenderStateGuard state_guard;
+        state_guard.configure_clip_space(state_->depth());
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, display_framebuffer_);
         glViewport(0, 0, static_cast<GLsizei>(extent_.width), static_cast<GLsizei>(extent_.height));
         glDisable(GL_SCISSOR_TEST);
@@ -413,6 +452,11 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
         }
 
         glUniform1i(state_->shared_resources().display_resolve.tone_mapping_uniform, tone_mapping);
+        const auto& resolve = state_->shared_resources().display_resolve;
+        glUniform4f(resolve.background_color_uniform, background_color_.red,
+                    background_color_.green, background_color_.blue, background_color_.alpha);
+        glUniform1i(resolve.background_fixed_uniform,
+                    display_transform_.background_mode == BackgroundDisplayMode::fixed ? 1 : 0);
         {
             const GpuTimingScope timing{*state_, GpuTimingKind::resolve};
             glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -447,6 +491,8 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
             state_->unregister_texture(color_texture_handle_);
         }
         if (state_->can_destroy_objects()) {
+            if (occlusion_.surfaces != 0)
+                occlusion_.release();
             delete_render_target_objects(framebuffer_, linear_color_texture_, display_framebuffer_,
                                          display_texture_, depth_renderbuffer_);
         }
@@ -470,7 +516,9 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
     GLuint depth_renderbuffer_ = 0;
     TextureHandle color_texture_handle_;
     std::unique_ptr<graphics::Texture2D> transmission_scene_;
+    OcclusionBuffers occlusion_;
     DisplayTransform display_transform_;
+    Color4 background_color_;
     bool display_stale_ = false;
 };
 
@@ -536,7 +584,7 @@ class OpenGLPickingTarget final : public graphics::PickingTarget {
                          nullptr);
 
             glBindRenderbuffer(GL_RENDERBUFFER, new_depth_renderbuffer);
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24,
+            glRenderbufferStorage(GL_RENDERBUFFER, state_->depth().format(),
                                   static_cast<GLsizei>(extent.width),
                                   static_cast<GLsizei>(extent.height));
 
@@ -578,7 +626,7 @@ class OpenGLPickingTarget final : public graphics::PickingTarget {
         configure_framebuffer_clear_state(framebuffer_, extent_);
         constexpr std::array<GLuint, 4> clear_ids{};
         glClearBufferuiv(GL_COLOR, 0, clear_ids.data());
-        const GLfloat clear_depth = 1.0F;
+        const GLfloat clear_depth = state_->depth().clear_value();
         glClearBufferfv(GL_DEPTH, 0, &clear_depth);
         return {};
     }
@@ -592,6 +640,11 @@ class OpenGLPickingTarget final : public graphics::PickingTarget {
     [[nodiscard]] std::uintptr_t backend_resource_token() const noexcept override
     {
         return opengl_resource_token();
+    }
+
+    [[nodiscard]] DepthRasterState depth() const noexcept
+    {
+        return state_->depth();
     }
 
     [[nodiscard]] GLuint framebuffer() const noexcept
@@ -663,6 +716,41 @@ create_picking_target(std::shared_ptr<OpenGLDeviceState> state, Extent2D initial
     }
 }
 
+bool supports_reversed_depth() noexcept
+{
+    AllocationStateGuard guard;
+    GLuint framebuffer = 0;
+    GLuint color = 0;
+    GLuint depth = 0;
+    glGenFramebuffers(1, &framebuffer);
+    glGenTextures(1, &color);
+    glGenRenderbuffers(1, &depth);
+    bool supported = framebuffer != 0 && color != 0 && depth != 0;
+    if (supported) {
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glBindRenderbuffer(GL_RENDERBUFFER, depth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT32F, 1, 1);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+        glBindTexture(GL_TEXTURE_2D, color);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, 1, 1, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+        const bool color_complete =
+            glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32UI, 1, 1, 0, GL_RGBA_INTEGER, GL_UNSIGNED_INT,
+                     nullptr);
+        supported =
+            color_complete && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    }
+    glDeleteRenderbuffers(1, &depth);
+    glDeleteTextures(1, &color);
+    glDeleteFramebuffers(1, &framebuffer);
+    const bool succeeded = glGetError() == GL_NO_ERROR;
+    return supported && succeeded;
+}
+
 Result<RenderTargetView> render_target_view(graphics::RenderTarget& target) noexcept
 {
     if (target.backend_resource_token() != opengl_resource_token()) {
@@ -670,7 +758,7 @@ Result<RenderTargetView> render_target_view(graphics::RenderTarget& target) noex
     }
     auto& opengl_target = static_cast<OpenGLRenderTarget&>(target);
     return RenderTargetView{opengl_target.framebuffer(), opengl_target.extent(),
-                            opengl_target.is_valid()};
+                            opengl_target.is_valid(), opengl_target.depth()};
 }
 
 Result<PickingTargetView> picking_target_view(graphics::PickingTarget& target) noexcept
@@ -680,12 +768,22 @@ Result<PickingTargetView> picking_target_view(graphics::PickingTarget& target) n
     }
     auto& opengl_target = static_cast<OpenGLPickingTarget&>(target);
     return PickingTargetView{opengl_target.framebuffer(), opengl_target.extent(),
-                             opengl_target.is_valid()};
+                             opengl_target.is_valid(), opengl_target.depth()};
 }
 
 void mark_render_target_stale(graphics::RenderTarget& target) noexcept
 {
     static_cast<OpenGLRenderTarget&>(target).mark_display_stale();
+}
+
+Result<GLuint> prepare_occlusion_target(graphics::RenderTarget& target) noexcept
+{
+    return static_cast<OpenGLRenderTarget&>(target).prepare_occlusion();
+}
+
+void apply_occlusion(graphics::RenderTarget& target, Float2 projection, float strength) noexcept
+{
+    static_cast<OpenGLRenderTarget&>(target).composite_occlusion(projection, strength);
 }
 
 graphics::GraphicsPipelineDescription display_program_sources() noexcept

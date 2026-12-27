@@ -4,7 +4,6 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <limits>
 #include <numbers>
 #include <optional>
 
@@ -19,14 +18,7 @@ struct WorldBounds {
     DoublePoint maximum;
 };
 
-[[nodiscard]] DoubleMatrix matrix_values(const Float4x4& matrix) noexcept
-{
-    DoubleMatrix result{};
-    std::copy(matrix.elements.begin(), matrix.elements.end(), result.begin());
-    return result;
-}
-
-[[nodiscard]] bool affine(const Float4x4& matrix) noexcept
+[[nodiscard]] bool affine(const Double4x4& matrix) noexcept
 {
     return matrix.elements[3] == 0.0F && matrix.elements[7] == 0.0F &&
            matrix.elements[11] == 0.0F && matrix.elements[15] == 1.0F;
@@ -54,7 +46,7 @@ struct WorldBounds {
 
 [[nodiscard]] Result<DoubleMatrix> world_matrix(const Document& document, NodeId id) noexcept
 {
-    auto result = matrix_values(Float4x4{});
+    auto result = Double4x4{}.elements;
     std::optional<NodeId> current{id};
     std::size_t depth = 0;
     while (current.has_value()) {
@@ -69,7 +61,7 @@ struct WorldBounds {
             return Error{ErrorCode::invalid_transform_matrix,
                          "Model-center rotation requires affine node matrices"};
         }
-        const auto combined = multiply(matrix_values(node.value().local_matrix), result);
+        const auto combined = multiply(node.value().local_matrix.elements, result);
         if (!combined) {
             return combined.error();
         }
@@ -189,27 +181,19 @@ struct WorldBounds {
     return result;
 }
 
-[[nodiscard]] Result<Float4x4> rotated_matrix(const Float4x4& matrix,
-                                              const DoubleMatrix& rotation) noexcept
+[[nodiscard]] Result<Double4x4> rotated_matrix(const Double4x4& matrix,
+                                               const DoubleMatrix& rotation) noexcept
 {
     if (!affine(matrix)) {
         return Error{ErrorCode::invalid_transform_matrix,
                      "Model-center rotation requires affine node matrices"};
     }
-    const auto combined = multiply(rotation, matrix_values(matrix));
+    const auto combined = multiply(rotation, matrix.elements);
     if (!combined) {
         return combined.error();
     }
-    Float4x4 result;
-    for (std::size_t index = 0; index < result.elements.size(); ++index) {
-        const double value = combined.value()[index];
-        if (std::abs(value) > double{std::numeric_limits<float>::max()}) {
-            return Error{ErrorCode::invalid_transform_matrix,
-                         "Rotation exceeds the finite matrix range"};
-        }
-        // Multiplication checked finiteness; the range check proves float representability.
-        result.elements[index] = static_cast<float>(value);
-    }
+    Double4x4 result;
+    result.elements = combined.value();
     return result;
 }
 
@@ -217,7 +201,7 @@ struct WorldBounds {
 {
     for (std::size_t index = 0; index < document.node_count(); ++index) {
         NodeId id;
-        Float4x4 matrix;
+        Double4x4 matrix;
         {
             const auto node = document.node_at(index);
             if (!node) {

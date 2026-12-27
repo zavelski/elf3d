@@ -97,8 +97,10 @@ constexpr std::size_t container_chunk = 64 * 1024;
             {static_cast<float>(i / 3 * 3 + (i % 3 == 1)), i % 3 == 2 ? 1.0F : 0.0F, 0});
         result.indices.push_back(i);
     }
-    if (result.indices.size() % 3 == 1)
-        result.indices.insert(result.indices.end(), {0, 2});
+    if (result.indices.size() % 3 == 1) {
+        result.indices.push_back(0);
+        result.indices.push_back(2);
+    }
     return result;
 }
 
@@ -141,7 +143,7 @@ constexpr std::size_t container_chunk = 64 * 1024;
 
 [[nodiscard]] bool index_boundaries(const std::filesystem::path& directory)
 {
-    for (const auto boundary :
+    for (const auto& boundary :
          {std::pair{254U, 5121U}, {255U, 5123U}, {65534U, 5123U}, {65535U, 5125U}}) {
         BinaryBuilder binary;
         if (!binary.open(directory / "index-boundary-binary.glb"))

@@ -29,5 +29,12 @@ class WriteSdkAccess final {
                                                   DocumentView document,
                                                   ModelWriteInputRequest request,
                                                   std::span<std::byte> destination);
+    [[nodiscard]] static Result<ModelWriteInputBatch> read_window(const ModelWriteSource& source,
+                                                                  DocumentView document,
+                                                                  ModelWriteInputRequest request,
+                                                                  std::span<std::byte> destination);
+    [[nodiscard]] static Result<ModelWriteInputDisposition>
+    provide_window(gltf::exporter_detail::ExportFileWriter& writer, const ModelWriteSource& source,
+                   std::span<const std::byte> packet);
 };
 } // namespace elf3d::model::detail

@@ -107,6 +107,9 @@
     <ClCompile Include="..\..\src\graphics\mesh_preparation.cpp"><ObjectFileName>$(IntDir)src_graphics_mesh_preparation.obj</ObjectFileName></ClCompile>
     <ClCompile Include="..\..\src\graphics\texture_preparation.cpp"><ObjectFileName>$(IntDir)src_graphics_texture_preparation.obj</ObjectFileName></ClCompile>
     <ClCompile Include="..\..\src\renderer\renderer_pipeline_preparation.cpp"><ObjectFileName>$(IntDir)src_renderer_renderer_pipeline_preparation.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\renderer\renderer_inspection.cpp"><ObjectFileName>$(IntDir)src_renderer_renderer_inspection.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\renderer\triangle_edge_shader_source.cpp"><ObjectFileName>$(IntDir)src_renderer_triangle_edge_shader_source.obj</ObjectFileName></ClCompile>
+    <ClCompile Include="..\..\src\renderer\inspection_shader_source.cpp"><ObjectFileName>$(IntDir)src_renderer_inspection_shader_source.obj</ObjectFileName></ClCompile>
     <ClInclude Include="..\..\src\renderer\renderer_pipeline_preparation.h" />
     <ClCompile Include="..\..\src\graphics\pipeline_preparation.cpp"><ObjectFileName>$(IntDir)src_graphics_pipeline_preparation.obj</ObjectFileName></ClCompile>
     <ClCompile Include="..\..\src\backend_opengl\device_shared_preparation.cpp"><ObjectFileName>$(IntDir)src_backend_opengl_device_shared_preparation.obj</ObjectFileName></ClCompile>
@@ -117,6 +120,10 @@
     <ClCompile Include="..\..\src\backend_opengl\device_pipeline_preparation.cpp"><ObjectFileName>$(IntDir)src_backend_opengl_device_pipeline_preparation.obj</ObjectFileName></ClCompile>
     <ClCompile Include="..\..\src\backend_opengl\device_pipeline_uniforms.cpp"><ObjectFileName>$(IntDir)src_backend_opengl_device_pipeline_uniforms.obj</ObjectFileName></ClCompile>
     <ClInclude Include="..\..\src\graphics\pipeline_preparation.h"><Elf3DContract>true</Elf3DContract></ClInclude>
+    <ClInclude Include="..\..\src\graphics\draw_commands.h"><Elf3DContract>true</Elf3DContract></ClInclude>
+    <ClInclude Include="..\..\src\backend_opengl\device_occlusion.h" />
+    <ClInclude Include="..\..\src\backend_opengl\device_occlusion_shaders.hpp" />
+    <ClCompile Include="..\..\src\backend_opengl\device_occlusion.cpp"><ObjectFileName>$(IntDir)src_backend_opengl_device_occlusion.obj</ObjectFileName></ClCompile>
     <ClInclude Include="..\..\src\backend_opengl\device_pipeline_preparation.h" />
     <ClCompile Include="..\..\src\graphics\cube_preparation.cpp"><ObjectFileName>$(IntDir)src_graphics_cube_preparation.obj</ObjectFileName></ClCompile>
     <ClCompile Include="..\..\src\renderer\renderer_environment_preparation.cpp"><ObjectFileName>$(IntDir)src_renderer_environment_preparation.obj</ObjectFileName></ClCompile>

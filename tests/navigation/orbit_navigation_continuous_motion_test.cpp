@@ -23,15 +23,23 @@ namespace {
 constexpr float click_threshold = 4.0F;
 
 [[nodiscard]] bool
-has_expected_dynamic_turn(const SceneFixture& fixture,
-                          const elf3d::navigation::OrbitNavigationController& navigation,
-                          const elf3d::NavigationSnapshot& before,
-                          const elf3d::NavigationSnapshot& after, elf3d::Float3 fixed_center)
+has_expected_eye_turn(const SceneFixture& fixture,
+                      const elf3d::navigation::OrbitNavigationController& navigation,
+                      const elf3d::NavigationSnapshot& before,
+                      const elf3d::NavigationSnapshot& after, elf3d::Float3 previous_position)
 {
+    // Rotation contributes no translation. W moves along the middle of the horizontal turn.
+    const auto displacement =
+        subtract(camera_position(fixture.scene, fixture.camera), previous_position);
+    const float yaw = (before.yaw_radians + after.yaw_radians) * 0.5F;
+    const float horizontal = std::cos(before.pitch_radians);
+    const auto step = multiply(
+        {horizontal * std::sin(yaw), std::sin(before.pitch_radians), horizontal * std::cos(yaw)},
+        before.distance - after.distance);
     return !nearly_equal(after.yaw_radians, before.yaw_radians) &&
-           after.distance < before.distance &&
-           length(subtract(after.pivot, fixed_center)) <= 32.0F && navigation.has_screen_anchor() &&
-           camera_looks_at(fixture.scene, fixture.camera, fixed_center);
+           after.distance < before.distance && nearly_equal(displacement, step, 32.0F) &&
+           !navigation.has_screen_anchor() &&
+           camera_looks_at(fixture.scene, fixture.camera, after.pivot);
 }
 
 [[nodiscard]] int prepare_forward_turn(SceneFixture& fixture,
@@ -69,7 +77,8 @@ has_expected_dynamic_turn(const SceneFixture& fixture,
     }
 
     const elf3d::NavigationSnapshot before_first_forward_turn = forward_turn_navigation.snapshot();
-    const elf3d::Float3 fixed_dynamic_center = before_first_forward_turn.pivot;
+    const auto first_position =
+        camera_position(forward_turn_fixture.scene, forward_turn_fixture.camera);
     forward_turn_input.pointer_position_pixels = {120.0F, 10.0F};
     forward_turn_input.pointer_delta_pixels = {40.0F, 0.0F};
     forward_turn_input.move_forward_down = true;
@@ -79,12 +88,14 @@ has_expected_dynamic_turn(const SceneFixture& fixture,
     }
 
     const elf3d::NavigationSnapshot after_first_forward_turn = forward_turn_navigation.snapshot();
-    if (!has_expected_dynamic_turn(forward_turn_fixture, forward_turn_navigation,
-                                   before_first_forward_turn, after_first_forward_turn,
-                                   fixed_dynamic_center)) {
+    if (!has_expected_eye_turn(forward_turn_fixture, forward_turn_navigation,
+                               before_first_forward_turn, after_first_forward_turn,
+                               first_position)) {
         return 120;
     }
 
+    const auto second_position =
+        camera_position(forward_turn_fixture.scene, forward_turn_fixture.camera);
     forward_turn_input.pointer_position_pixels = {150.0F, 10.0F};
     forward_turn_input.pointer_delta_pixels = {30.0F, 0.0F};
     if (!forward_turn_navigation.update(forward_turn_fixture.scene, forward_turn_fixture.camera,
@@ -93,17 +104,20 @@ has_expected_dynamic_turn(const SceneFixture& fixture,
     }
 
     const elf3d::NavigationSnapshot after_second_forward_turn = forward_turn_navigation.snapshot();
-    if (!has_expected_dynamic_turn(forward_turn_fixture, forward_turn_navigation,
-                                   after_first_forward_turn, after_second_forward_turn,
-                                   fixed_dynamic_center)) {
+    if (!has_expected_eye_turn(forward_turn_fixture, forward_turn_navigation,
+                               after_first_forward_turn, after_second_forward_turn,
+                               second_position)) {
         return 122;
     }
     forward_turn_input.move_forward_down = false;
-    forward_turn_input.pointer_delta_pixels = {};
+    forward_turn_input.pointer_position_pixels = {180.0F, 10.0F};
+    forward_turn_input.pointer_delta_pixels = {30.0F, 0.0F};
     const elf3d::Float3 position_before_forward_release =
         camera_position(forward_turn_fixture.scene, forward_turn_fixture.camera);
     if (!forward_turn_navigation.update(forward_turn_fixture.scene, forward_turn_fixture.camera,
                                         {800, 600}, forward_turn_input, click_threshold) ||
+        nearly_equal(forward_turn_navigation.snapshot().yaw_radians,
+                     after_second_forward_turn.yaw_radians) ||
         !nearly_equal(camera_position(forward_turn_fixture.scene, forward_turn_fixture.camera),
                       position_before_forward_release)) {
         return 123;
@@ -186,7 +200,7 @@ struct FrameRateSequence {
            nearly_equal(a.distance, b.distance, 0.002F) && nearly_equal(a.pivot, b.pivot, 0.002F) &&
            nearly_equal(camera_position(left.fixture.scene, left.fixture.camera),
                         camera_position(right.fixture.scene, right.fixture.camera), 0.002F) &&
-           left.navigation.has_screen_anchor() && right.navigation.has_screen_anchor();
+           !left.navigation.has_screen_anchor() && !right.navigation.has_screen_anchor();
 }
 
 [[nodiscard]] int verify_frame_rate_invariance()

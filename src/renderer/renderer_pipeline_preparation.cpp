@@ -6,26 +6,82 @@
 
 namespace elf3d::renderer {
 namespace {
+Error family_error(ShaderPipelineKind kind, const Error& error)
+{
+    constexpr std::array names{"Core material",
+                               "Extended material",
+                               "Picking",
+                               "Overlay",
+                               "Display resolve",
+                               "Inspection",
+                               "Inspection + edges",
+                               "Core material + edges",
+                               "Extended material + edges",
+                               "Core material + AO",
+                               "Extended material + AO",
+                               "Core material + edges + AO",
+                               "Extended material + edges + AO",
+                               "Ambient occlusion"};
+    const auto index = static_cast<std::size_t>(kind);
+    const auto name = index < names.size() ? names[index] : "Unknown shader";
+    return {error.code(), std::string{name} + ": " + error.message()};
+}
+[[nodiscard]] bool uses_triangle_edges(ShaderPipelineKind kind) noexcept
+{
+    return kind == ShaderPipelineKind::inspection_edges || kind == ShaderPipelineKind::core_edges ||
+           kind == ShaderPipelineKind::extended_edges ||
+           kind == ShaderPipelineKind::core_edges_ao ||
+           kind == ShaderPipelineKind::extended_edges_ao;
+}
+[[nodiscard]] bool uses_core_materials(ShaderPipelineKind kind) noexcept
+{
+    return kind == ShaderPipelineKind::core || kind == ShaderPipelineKind::core_edges ||
+           kind == ShaderPipelineKind::core_ao || kind == ShaderPipelineKind::core_edges_ao;
+}
+[[nodiscard]] bool uses_occlusion_outputs(ShaderPipelineKind kind) noexcept
+{
+    return kind == ShaderPipelineKind::core_ao || kind == ShaderPipelineKind::extended_ao ||
+           kind == ShaderPipelineKind::core_edges_ao ||
+           kind == ShaderPipelineKind::extended_edges_ao;
+}
 [[nodiscard]] Result<std::unique_ptr<graphics::GraphicsPipelinePreparation>>
 begin_pipeline(graphics::Device& device, ShaderPipelineKind kind)
 {
+    const bool edges = uses_triangle_edges(kind);
     std::string core_source;
     std::string_view fragment = main_fragment_shader_source();
-    if (kind == ShaderPipelineKind::core) {
+    if (kind == ShaderPipelineKind::inspection || kind == ShaderPipelineKind::inspection_edges) {
+        core_source = inspection_fragment_shader_source();
+        fragment = core_source;
+    }
+    if (uses_core_materials(kind)) {
         core_source = fragment;
         core_source.insert(core_source.find('\n') + 1, "#define ELF3D_EXTENDED_MATERIALS 0\n");
+        fragment = core_source;
+    }
+    if (uses_occlusion_outputs(kind)) {
+        if (core_source.empty())
+            core_source = fragment;
+        core_source.insert(core_source.find('\n') + 1, "#define ELF3D_SCREEN_SPACE_AO 1\n");
+        fragment = core_source;
+    }
+    if (edges) {
+        core_source = triangle_edge_fragment_source(std::string{fragment});
         fragment = core_source;
     }
     return device.begin_graphics_pipeline(
         {main_vertex_shader_source(), fragment,
          graphics::VertexLayout::
-             position_normal_float3_texcoord2_float2_color_float4_tangent_float4});
+             position_normal_float3_texcoord2_float2_color_float4_tangent_float4,
+         kind, edges ? triangle_geometry_shader_source() : std::string_view{}});
 }
 [[nodiscard]] GraphicsPreparationPhase phase_of(graphics::PipelinePreparationPhase phase) noexcept
 {
     using Phase = graphics::PipelinePreparationPhase;
     if (phase == Phase::vertex_compile)
         return GraphicsPreparationPhase::shader_vertex_compile;
+    if (phase == Phase::geometry_compile)
+        return GraphicsPreparationPhase::shader_geometry_compile;
     if (phase == Phase::fragment_compile)
         return GraphicsPreparationPhase::shader_fragment_compile;
     if (phase == Phase::link)
@@ -48,7 +104,9 @@ Result<SceneResourceWork> PipelineResources::advance(graphics::Device& device,
     attempt.phase = work.phase;
     attempt.shader_pipeline = kind;
     attempt.shader_step = work.shader_step;
-    if (ready[static_cast<std::size_t>(kind)]) {
+    if (pipeline_slot(kind) >= ready.size())
+        return Error{ErrorCode::invalid_argument, "Unsupported surface shader family"};
+    if (ready[pipeline_slot(kind)]) {
         work.progressed = true;
         return work;
     }
@@ -60,7 +118,7 @@ Result<SceneResourceWork> PipelineResources::advance(graphics::Device& device,
         attempt.driver_call_limit = 1;
         auto created = begin_pipeline(device, kind);
         if (!created)
-            return created.error();
+            return family_error(kind, created.error());
         pending = std::move(created).value();
         active = kind;
         work.driver_calls = static_cast<std::uint32_t>(pending->driver_calls());
@@ -89,7 +147,7 @@ PipelineResources::advance_pending(const GraphicsPreparationBudget& budget)
     auto step = pending->advance();
     if (!step) {
         failed = true;
-        return step.error();
+        return family_error(active, step.error());
     }
     work.driver_calls = step.value().driver_calls;
     work.progressed = true;
@@ -107,7 +165,7 @@ Result<void> PipelineResources::accept_pending()
         failed = true;
         return pipeline.error();
     }
-    ready[static_cast<std::size_t>(active)] = std::move(pipeline).value();
+    ready[pipeline_slot(active)] = std::move(pipeline).value();
     pending.reset();
     return {};
 }
@@ -124,10 +182,11 @@ PipelineResources::advance_auxiliary(graphics::Device& device,
         work.progressed = true;
         return work;
     }
-    const auto kind = status.preparing        ? *status.preparing
-                      : !status.picking_ready ? ShaderPipelineKind::picking
-                      : !status.overlay_ready ? ShaderPipelineKind::overlay
-                                              : ShaderPipelineKind::display_resolve;
+    const auto kind = status.preparing                ? *status.preparing
+                      : !status.picking_ready         ? ShaderPipelineKind::picking
+                      : !status.overlay_ready         ? ShaderPipelineKind::overlay
+                      : !status.display_resolve_ready ? ShaderPipelineKind::display_resolve
+                                                      : ShaderPipelineKind::ambient_occlusion;
     work.shader_pipeline = kind;
     attempt = {};
     attempt.phase = work.phase;
@@ -152,7 +211,15 @@ PipelineResources::advance_auxiliary(graphics::Device& device,
 }
 bool PipelineResources::complete() const noexcept
 {
-    return bool(ready[0]) && bool(ready[1]);
+    return std::all_of(ready.begin(), ready.end(),
+                       [](const auto& pipeline) { return bool(pipeline); });
+}
+ShaderPipelineKind PipelineResources::next_kind() const noexcept
+{
+    for (std::size_t slot = 0; slot < ready.size(); ++slot)
+        if (!ready[slot])
+            return surface_pipeline_kinds[slot];
+    return ShaderPipelineKind::core;
 }
 bool PipelineResources::needs_retirement() const noexcept
 {

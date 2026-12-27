@@ -1,10 +1,13 @@
 #include "viewer_runtime_state.hpp"
+#include "viewer_selection_visibility.h"
 
 #include "viewer_browser.hpp"
+#include "viewer_layout.hpp"
 #include "viewer_ui.hpp"
 #include "viewer_viewport.hpp"
 
 #include <optional>
+#include <utility>
 #include <variant>
 
 namespace elf3d::viewer {
@@ -29,19 +32,9 @@ namespace elf3d::viewer {
 [[nodiscard]] ViewerCommandCompletion execute_command(ViewerAssembly& runtime,
                                                       const ShowOpenDialogCommand&) noexcept
 {
+    runtime.browser.open_action = FileDialogAction::open;
     runtime.browser.request_open_modal = true;
     return {};
-}
-
-[[nodiscard]] ViewerCommandCompletion execute_command(ViewerAssembly& runtime,
-                                                      const SaveModelCommand&)
-{
-    if (!runtime.scene.save_target) {
-        runtime.browser.request_save_modal = true;
-        return {};
-    }
-    return execute_viewer_save_request(
-        runtime, {path_to_utf8(*runtime.scene.save_target), runtime.scene.save_options, false});
 }
 
 [[nodiscard]] ViewerCommandCompletion execute_command(ViewerAssembly& runtime,
@@ -60,6 +53,44 @@ namespace elf3d::viewer {
 {
     runtime.shell.reset_dock_layout = true;
     runtime.shell.layout_read_only = false;
+    return {};
+}
+
+[[nodiscard]] ViewerCommandCompletion execute_command(ViewerAssembly& runtime,
+                                                      const SaveViewerSettingsCommand&)
+{
+    auto layout = capture_viewer_layout();
+    if (!layout)
+        return command_failed(layout.error());
+    capture_visualization_settings(runtime.rendering);
+    runtime.preferences.visualization = runtime.rendering.visualization;
+    const auto saved =
+        request_viewer_preferences_save(runtime.preferences, std::move(layout).value());
+    return saved ? ViewerCommandCompletion{} : command_failed(saved.error());
+}
+
+[[nodiscard]] ViewerCommandCompletion execute_command(ViewerAssembly& runtime,
+                                                      const ResetViewerSettingsCommand&)
+{
+    const auto reset = request_viewer_preferences_reset(runtime.preferences);
+    if (!reset)
+        return command_failed(reset.error());
+    runtime.rendering.visualization = runtime.preferences.visualization;
+    restore_visualization_settings(runtime.rendering);
+    runtime.rendering.backface_culling_enabled = true;
+    runtime.rendering.diagnostic_render_scale_percent = 100;
+    runtime.rendering.vsync_enabled = true;
+    apply_browser_preferences(runtime.hierarchy.browser, runtime.preferences.browser_presentation);
+    runtime.hierarchy.browser.objects.material_filter.reset();
+    runtime.hierarchy.browser.meshes.material_filter.reset();
+    runtime.hierarchy.browser.primitives.material_filter.reset();
+    ViewerShellState shell;
+    shell.window_title = std::move(runtime.shell.window_title);
+    shell.main_menu_height = runtime.shell.main_menu_height;
+    shell.toolbar_height = runtime.shell.toolbar_height;
+    shell.reset_dock_layout = true;
+    shell.reset_all_layout_settings = true;
+    runtime.shell = std::move(shell);
     return {};
 }
 
@@ -95,7 +126,7 @@ namespace elf3d::viewer {
 [[nodiscard]] ViewerCommandCompletion execute_command(ViewerAssembly& runtime,
                                                       const FrameSelectionCommand&) noexcept
 {
-    const auto resolved = runtime.tools.selection().resolve_browser_resources(
+    const auto resolved = runtime.tools.selection().resolve_browser_selection(
         *runtime.scene.scene, *runtime.viewport, runtime.hierarchy.browser.index);
     if (!resolved)
         return command_result(resolved);
@@ -103,10 +134,10 @@ namespace elf3d::viewer {
         *runtime.scene.scene, *runtime.viewport, runtime.scene.camera));
 }
 
-[[nodiscard]] ViewerCommandCompletion execute_command(ViewerAssembly& runtime,
-                                                      const SetShadingModeCommand& command) noexcept
+[[nodiscard]] ViewerCommandCompletion
+execute_command(ViewerAssembly& runtime, const SetVisualizationPresetCommand& command) noexcept
 {
-    runtime.rendering.shading_mode = command.mode;
+    apply_visualization_preset(runtime.rendering, command.preset);
     return {};
 }
 [[nodiscard]] ViewerCommandCompletion
@@ -138,7 +169,7 @@ execute_command(ViewerAssembly& runtime, const ActivateViewerToolCommand& comman
 execute_command(ViewerAssembly& runtime, const SetSelectionVisibilityCommand& command) noexcept
 {
     auto& selection = runtime.tools.selection();
-    const auto resolved = selection.resolve_browser_resources(
+    const auto resolved = selection.resolve_browser_selection(
         *runtime.scene.scene, *runtime.viewport, runtime.hierarchy.browser.index);
     if (!resolved)
         return command_result(resolved);
@@ -150,7 +181,7 @@ execute_command(ViewerAssembly& runtime, const SetSelectionVisibilityCommand& co
 [[nodiscard]] ViewerCommandCompletion execute_command(ViewerAssembly& runtime,
                                                       const IsolateSelectionCommand&) noexcept
 {
-    const auto resolved = runtime.tools.selection().resolve_browser_resources(
+    const auto resolved = runtime.tools.selection().resolve_browser_selection(
         *runtime.scene.scene, *runtime.viewport, runtime.hierarchy.browser.index);
     if (!resolved)
         return command_result(resolved);
@@ -204,10 +235,10 @@ execute_command(ViewerAssembly& runtime, const SetEntityVisibilityCommand& comma
 [[nodiscard]] ViewerCommandCompletion execute_command(ViewerAssembly& runtime,
                                                       const IsolateEntityCommand& command) noexcept
 {
-    const auto shown = runtime.scene.scene->show_entity_and_ancestors(command.entity);
-    if (!shown) {
-        return command_result(shown);
-    }
+    const auto valid =
+        validate_object_isolation(*runtime.scene.scene, *runtime.viewport, {&command.entity, 1});
+    if (!valid)
+        return command_result(valid);
     return command_result(runtime.viewport->isolate_entity(*runtime.scene.scene, command.entity));
 }
 

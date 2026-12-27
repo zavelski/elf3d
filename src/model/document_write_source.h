@@ -63,7 +63,7 @@ struct WriteSourceRecord {
     SamplerId sampler;
     std::optional<NodeId> parent;
     std::optional<MeshId> node_mesh;
-    Float4x4 local_matrix;
+    Double4x4 local_matrix;
     std::optional<PerspectiveCameraDescription> camera;
     std::optional<float> aspect_ratio;
     bool infinite_far_plane = false;
@@ -76,6 +76,7 @@ struct WriteSourceRecord {
     std::uint32_t height = 0;
     PixelFormat format = PixelFormat::rgba8_unorm;
     ModelImageMimeType mime = ModelImageMimeType::none;
+    bool deferred_pixels = false;
     // Positions, normals, tangents, UV0, UV1, colors, indices; images use
     // the first two entries for pixels/source.
     std::array<std::size_t, 7> elements{};

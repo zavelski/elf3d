@@ -9,7 +9,22 @@ struct UniformBinding {
     const char* name; // Immutable string literals consumed by the native C API.
     GLint UniformLocations::* location;
 };
-constexpr std::array<UniformBinding, 69> bindings{{
+constexpr std::array<UniformBinding, 87> bindings{{
+    {"u_wire_color", &UniformLocations::wire_color},
+    {"u_wire_options", &UniformLocations::wire_options},
+    {"u_wire_policy", &UniformLocations::wire_policy},
+    {"u_checker_options", &UniformLocations::checker_options},
+    {"u_checker_light", &UniformLocations::checker_light},
+    {"u_checker_dark", &UniformLocations::checker_dark},
+    {"u_checker_missing", &UniformLocations::checker_missing},
+    {"u_texcoord_mask", &UniformLocations::texcoord_mask},
+    {"u_front_face_color", &UniformLocations::front_face_color},
+    {"u_back_face_color", &UniformLocations::back_face_color},
+    {"u_normal_view_space", &UniformLocations::normal_view_space},
+    {"u_inspection_mode", &UniformLocations::inspection_mode},
+    {"u_inspection_material", &UniformLocations::inspection_material},
+    {"u_inspection_color", &UniformLocations::inspection_color},
+    {"u_face_normals", &UniformLocations::face_normals},
     {"u_model", &UniformLocations::model},
     {"u_view", &UniformLocations::view},
     {"u_projection", &UniformLocations::projection},
@@ -28,6 +43,8 @@ constexpr std::array<UniformBinding, 69> bindings{{
     {"u_roughness_factor", &UniformLocations::roughness_factor},
     {"u_emissive_factor", &UniformLocations::emissive_factor},
     {"u_occlusion_strength", &UniformLocations::occlusion_strength},
+    {"u_lightmap_mode", &UniformLocations::lightmap_mode},
+    {"u_lightmap_intensity", &UniformLocations::lightmap_intensity},
     {"u_normal_scale", &UniformLocations::normal_scale},
     {"u_ior", &UniformLocations::ior},
     {"u_specular_factor", &UniformLocations::specular_factor},
@@ -63,6 +80,7 @@ constexpr std::array<UniformBinding, 69> bindings{{
     {"u_clipping_box_minimums[0]", &UniformLocations::clipping_box_minimums},
     {"u_clipping_box_maximums[0]", &UniformLocations::clipping_box_maximums},
     {"u_transmission_factor", &UniformLocations::transmission_factor},
+    {"u_camera_near_plane", &UniformLocations::camera_near_plane},
     {"u_thickness_factor", &UniformLocations::thickness_factor},
     {"u_attenuation_distance", &UniformLocations::attenuation_distance},
     {"u_attenuation_color", &UniformLocations::attenuation_color},

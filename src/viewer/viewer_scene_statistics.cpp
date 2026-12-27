@@ -12,7 +12,8 @@ std::uint64_t document_instance_triangles(DocumentView document) noexcept
         if (!node.mesh) {
             continue;
         }
-        for (PrimitiveId primitive : document.mesh(*node.mesh).value().primitives) {
+        const auto mesh = document.mesh(*node.mesh).value();
+        for (PrimitiveId primitive : mesh.primitives) {
             triangles += document.primitive(primitive).value().data.indices.size() / 3;
         }
     }

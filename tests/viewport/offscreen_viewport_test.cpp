@@ -156,6 +156,12 @@ using elf3d::viewport::tests::FakePickingTarget;
         sanitized.ambient_intensity != 2.0F || sanitized.diffuse_intensity != 10.0F) {
         return 8;
     }
+    lighting.diffuse_intensity = std::numeric_limits<float>::quiet_NaN();
+    context.viewport->set_basic_lighting(lighting);
+    if (context.viewport->basic_lighting().diffuse_intensity !=
+        elf3d::BasicLighting{}.diffuse_intensity) {
+        return 80;
+    }
     context.viewport->set_render_shading_mode(elf3d::RenderShadingMode::unlit);
     if (context.viewport->render_shading_mode() != elf3d::RenderShadingMode::unlit ||
         context.viewport->render_revision() <= initial_revision) {
@@ -185,10 +191,26 @@ using elf3d::viewport::tests::FakePickingTarget;
     }
     environment.intensity = std::numeric_limits<float>::quiet_NaN();
     environment.rotation_radians = std::numeric_limits<float>::infinity();
+    environment.screen_space_ao_strength = std::numeric_limits<float>::quiet_NaN();
     context.viewport->set_environment_lighting(environment);
     if (context.viewport->environment_lighting() != elf3d::EnvironmentLighting{}) {
         return 84;
     }
+    const auto revision = context.viewport->render_revision();
+    environment = {};
+    environment.screen_space_ao_strength = -1.0F;
+    context.viewport->set_environment_lighting(environment);
+    environment.screen_space_ao_strength = 0.0F;
+    context.viewport->set_environment_lighting(environment);
+    if (context.viewport->environment_lighting().screen_space_ao_strength != 0 ||
+        context.viewport->render_revision() != revision + 1)
+        return 840;
+    environment.screen_space_ao_strength = 2.0F;
+    context.viewport->set_environment_lighting(environment);
+    if (context.viewport->environment_lighting().screen_space_ao_strength != 1 ||
+        context.viewport->render_revision() != revision + 2)
+        return 841;
+    context.viewport->set_environment_lighting({});
     return 0;
 }
 
@@ -198,6 +220,7 @@ using elf3d::viewport::tests::FakePickingTarget;
     const elf3d::DisplayTransform display = context.viewport->display_transform();
     return display.exposure_ev == 8.0F &&
            display.tone_mapping == elf3d::ToneMappingMode::standard &&
+           display.background_mode == elf3d::BackgroundDisplayMode::scene &&
            context.viewport->render_revision() == expected_revision;
 }
 
@@ -208,7 +231,7 @@ using elf3d::viewport::tests::FakePickingTarget;
     return second && second.value()->environment_lighting() == elf3d::EnvironmentLighting{} &&
            second.value()->display_transform() == elf3d::DisplayTransform{} &&
            second.value()->basic_lighting().ambient_intensity == 0.0F &&
-           second.value()->basic_lighting().diffuse_intensity == 2.0F;
+           second.value()->basic_lighting().diffuse_intensity == 3.0F;
 }
 
 [[nodiscard]] int verify_display_settings(ViewportContext& context)
@@ -217,6 +240,7 @@ using elf3d::viewport::tests::FakePickingTarget;
     elf3d::DisplayTransform display;
     display.exposure_ev = 20.0F;
     display.tone_mapping = static_cast<elf3d::ToneMappingMode>(255);
+    display.background_mode = static_cast<elf3d::BackgroundDisplayMode>(255);
     context.viewport->set_display_transform(display);
     if (!has_sanitized_display(context, display_revision + 1)) {
         return 85;
@@ -227,8 +251,11 @@ using elf3d::viewport::tests::FakePickingTarget;
     }
     display.exposure_ev = -20.0F;
     display.tone_mapping = elf3d::ToneMappingMode::none;
+    display.background_mode = elf3d::BackgroundDisplayMode::fixed;
     context.viewport->set_display_transform(display);
     if (context.viewport->display_transform().exposure_ev != -8.0F ||
+        context.viewport->display_transform().background_mode !=
+            elf3d::BackgroundDisplayMode::fixed ||
         context.device_state().render_target.empty() ||
         context.device_state().render_target.front().display_transform !=
             context.viewport->display_transform()) {

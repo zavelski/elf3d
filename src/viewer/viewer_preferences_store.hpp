@@ -1,17 +1,26 @@
 #pragma once
 
 #include "viewer_appearance.h"
+#include "viewer_browser_presentation.h"
+#include "viewer_visualization.hpp"
 #include <elf3d/core/result.h>
 
 #include <cstdint>
 #include <filesystem>
+#include <string>
 
 namespace elf3d::viewer {
+enum class PreferencesStorageAction { save, reset };
 struct PreferencesWriteRequest {
     std::filesystem::path storage_path;
     std::filesystem::path last_model_directory;
     std::uint64_t revision = 0;
     ViewerAppearance appearance;
+    BrowserPresentationPreferences browser_presentation;
+    VisualizationState visualization = default_visualization_state();
+    std::string layout;
+    PreferencesStorageAction action = PreferencesStorageAction::save;
+    bool force_d24_depth_buffer = false;
 };
 
 // The caller exclusively owns this small snapshot for the whole synchronous

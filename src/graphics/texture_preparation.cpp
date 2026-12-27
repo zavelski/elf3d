@@ -10,6 +10,7 @@ Result<std::size_t> texture_pixel_bytes(TextureFormat format) noexcept
     case TextureFormat::rgba8_unorm:
     case TextureFormat::rgba8_srgb:
         return std::size_t{4};
+    case TextureFormat::rgba16_unorm:
     case TextureFormat::rgba16_float:
         return std::size_t{8};
     }

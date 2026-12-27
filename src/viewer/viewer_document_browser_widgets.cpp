@@ -26,78 +26,6 @@ void browser_text(std::string_view text)
     ImGui::TextUnformatted(text.data(), browser_text_end(text));
 }
 namespace {
-enum class Glyph { scene, node, mesh, primitive, camera, light };
-
-[[nodiscard]] Glyph node_glyph(const DocumentHierarchyNode& node)
-{
-    if (node.has_camera) {
-        return Glyph::camera;
-    }
-    if (node.has_areal_light) {
-        return Glyph::light;
-    }
-    return node.mesh ? Glyph::mesh : Glyph::node;
-}
-
-[[nodiscard]] Glyph row_glyph(const BrowserRow& row, const DocumentBrowserState& state,
-                              const Scene& scene)
-{
-    if (row.kind == BrowserRowKind::scene) {
-        return Glyph::scene;
-    }
-    if (row.kind == BrowserRowKind::mesh) {
-        return Glyph::mesh;
-    }
-    if (row.kind == BrowserRowKind::primitive) {
-        return Glyph::primitive;
-    }
-    if (row.kind == BrowserRowKind::runtime) {
-        const auto info = scene.entity_info(browser_row_id<EntityId>(row));
-        return info && info.value().has_camera ? Glyph::camera : Glyph::node;
-    }
-    if (row.kind == BrowserRowKind::node) {
-        return node_glyph(state.index.node(browser_row_id<NodeId>(row)).value());
-    }
-    return Glyph::node;
-}
-
-void draw_glyph(Glyph glyph, ImVec2 minimum, float size)
-{
-    auto* draw = ImGui::GetWindowDrawList();
-    const auto color = ImGui::GetColorU32(ImGuiCol_Text);
-    const float x = minimum.x + 2;
-    const float y = minimum.y + 3;
-    const float edge = size - 5;
-    switch (glyph) {
-    case Glyph::scene:
-        draw->AddRect({x, y}, {x + edge, y + edge}, color);
-        draw->AddLine({x, y + edge / 2}, {x + edge, y + edge / 2}, color);
-        draw->AddLine({x + edge / 2, y}, {x + edge / 2, y + edge}, color);
-        break;
-    case Glyph::node:
-        draw->AddRect({x, y + 3}, {x + edge, y + edge}, color);
-        draw->AddLine({x, y}, {x + edge / 2, y}, color, 2);
-        break;
-    case Glyph::mesh:
-        draw->AddRect({x, y}, {x + edge, y + edge}, color);
-        draw->AddLine({x, y}, {x + edge, y + edge}, color);
-        draw->AddLine({x + edge, y}, {x, y + edge}, color);
-        break;
-    case Glyph::primitive:
-        draw->AddTriangle({x + edge / 2, y}, {x + edge, y + edge}, {x, y + edge}, color, 1.5F);
-        break;
-    case Glyph::camera:
-        draw->AddRect({x, y + 2}, {x + edge * 0.7F, y + edge - 2}, color);
-        draw->AddTriangle({x + edge * 0.7F, y + edge / 2}, {x + edge, y}, {x + edge, y + edge},
-                          color);
-        break;
-    case Glyph::light:
-        draw->AddCircle({x + edge / 2, y + edge / 2}, edge / 3, color, 8);
-        draw->AddLine({x + edge / 2, y - 2}, {x + edge / 2, y + edge + 2}, color);
-        break;
-    }
-}
-
 [[nodiscard]] std::string fallback_name(const BrowserRow& row)
 {
     if (row.kind == BrowserRowKind::node) {
@@ -109,30 +37,33 @@ void draw_glyph(Glyph glyph, ImVec2 minimum, float size)
     return std::string{browser_row_type(row)} + " " + std::to_string(row.source_index + 1);
 }
 
-void name_and_mesh_suffix(const DocumentBrowserState& state, const BrowserRow& row,
+bool name_and_mesh_suffix(const DocumentBrowserState& state, const BrowserRow& row,
                           const Scene& scene, ImVec2 minimum, ImVec2 maximum)
 {
     const auto name = browser_row_name(state, row, scene);
     const auto fallback = name.empty() ? fallback_name(row) : std::string{};
     const std::string_view label = name.empty() ? std::string_view{fallback} : name;
+    const float text_width = ImGui::CalcTextSize(label.data(), browser_text_end(label)).x;
+    const bool truncated = text_width > maximum.x - minimum.x;
     minimum.y += (maximum.y - minimum.y - ImGui::GetFontSize()) * 0.5F;
     ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), minimum, maximum, maximum.x, label.data(),
                               browser_text_end(label), nullptr);
     if (row.kind != BrowserRowKind::node) {
-        return;
+        return truncated;
     }
     const auto node = state.index.node(browser_row_id<NodeId>(row)).value();
     if (!node.mesh) {
-        return;
+        return truncated;
     }
     const auto mesh_name = state.index.mesh(*node.mesh).value().name;
-    const float end = minimum.x + ImGui::CalcTextSize(label.data(), browser_text_end(label)).x + 8;
+    const float end = minimum.x + text_width + 8;
     if (!mesh_name.empty() && mesh_name != name && maximum.x - end > 70) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), {end, minimum.y}, maximum, maximum.x,
                                   mesh_name.data(), browser_text_end(mesh_name), nullptr);
         ImGui::PopStyleColor();
     }
+    return truncated;
 }
 
 [[nodiscard]] std::optional<EntityId> row_entity(const BrowserRow& row, const Scene& scene)
@@ -152,19 +83,11 @@ void name_and_mesh_suffix(const DocumentBrowserState& state, const BrowserRow& r
 
 void visibility_glyph(const EntityInfo& info, bool mixed)
 {
-    const auto minimum = ImGui::GetItemRectMin();
-    const auto maximum = ImGui::GetItemRectMax();
-    auto* draw = ImGui::GetWindowDrawList();
-    const auto color = ImGui::GetColorU32(ImGuiCol_Text);
-    const ImVec2 a{minimum.x + 5, minimum.y + 5}, b{maximum.x - 5, maximum.y - 5};
-    draw->AddRect(a, b, color);
-    if (mixed) {
-        draw->AddRectFilled(a, {(a.x + b.x) / 2, b.y}, color);
-    } else if (info.effective_visible) {
-        draw->AddRectFilled(a, b, color);
-    } else if (info.local_visible) {
-        draw->AddLine(a, b, color);
-    }
+    const auto local = info.local_visible ? BrowserVisibility::visible : BrowserVisibility::hidden;
+    const auto effective = mixed                    ? BrowserVisibility::mixed
+                           : info.effective_visible ? BrowserVisibility::visible
+                                                    : BrowserVisibility::hidden;
+    draw_browser_eye(local, effective);
 }
 
 void visibility_control(BrowserPanelContext& context, const BrowserRow& row, std::size_t row_index)
@@ -181,7 +104,6 @@ void visibility_control(BrowserPanelContext& context, const BrowserRow& row, std
     const bool mixed =
         browser_subtree_visibility(context.frame.hierarchy.browser, *context.scene.scene,
                                    row_index) == BrowserVisibility::mixed;
-    ImGui::SameLine();
     if (ImGui::Button("##visibility", {ImGui::GetFrameHeight(), ImGui::GetFrameHeight()})) {
         context.commands.emit(SetEntityVisibilityCommand{*entity, !info.value().local_visible,
                                                          EntityVisibilityScope::local});
@@ -195,21 +117,6 @@ void visibility_control(BrowserPanelContext& context, const BrowserRow& row, std
                 : (info.value().effective_visible ? "Visible" : "Hidden by an Ancestor"),
             mixed ? "Active subtree has mixed visibility."
                   : "Effective Scene visibility; isolation is separate.");
-    }
-}
-
-void spatial_context(BrowserPanelContext& context, EntityId entity)
-{
-    if (ImGui::MenuItem("Hide This Instance")) {
-        context.commands.emit(
-            SetEntityVisibilityCommand{entity, false, EntityVisibilityScope::local});
-    }
-    if (ImGui::MenuItem("Show This Instance and Ancestors")) {
-        context.commands.emit(
-            SetEntityVisibilityCommand{entity, true, EntityVisibilityScope::entity_and_ancestors});
-    }
-    if (ImGui::MenuItem("Isolate This Instance")) {
-        context.commands.emit(IsolateEntityCommand{entity});
     }
 }
 
@@ -261,47 +168,31 @@ void row_context_menu(BrowserPanelContext& context, const BrowserRow& row)
     if (!row.key || !ImGui::BeginPopupContextItem("##context")) {
         return;
     }
-    auto& state = context.frame.hierarchy.browser;
-    if (ImGui::MenuItem("Properties")) {
-        context.frame.shell.show_selection_panel = true;
+    if (!context.tools.selection().browser_selected(*row.key)) {
         const std::array<BrowserSelectionKey, 1> clicked{*row.key};
         if (const auto selected = context.tools.selection().set_browser_selection(
                 *context.scene.scene, context.viewport, clicked);
-            !selected) {
+            !selected)
             set_viewport_error(context.frame, selected.error());
-        }
     }
-    if (const auto entity = row_entity(row, *context.scene.scene)) {
-        spatial_context(context, *entity);
-    }
-    draw_resource_context(context, row);
-    const auto mesh = linked_mesh(state, row);
-    if (mesh && ImGui::MenuItem("Reveal Mesh Resource")) {
-        request_browser_reveal(state, *mesh, context.scene.scene->id());
-    }
+    draw_selection_action_menu({context.frame, context.scene, context.viewport,
+                                context.tools.selection(), context.commands});
     ImGui::EndPopup();
 }
 
-void row_tooltip(const DocumentBrowserState& state, const BrowserRow& row, const Scene& scene)
+void row_tooltip(const DocumentBrowserState& state, const BrowserRow& row, const Scene& scene,
+                 bool truncated)
 {
     if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         return;
     }
     ImGui::BeginTooltip();
-    const auto name = browser_row_name(state, row, scene);
-    const auto fallback = name.empty() ? fallback_name(row) : std::string{};
-    browser_text(name.empty() ? std::string_view{fallback} : name);
-    ImGui::TextDisabled("%s", browser_row_type(row));
-    if (row.kind == BrowserRowKind::mesh) {
-        const auto mesh = state.index.mesh(browser_row_id<MeshId>(row)).value();
-        ImGui::Text("Document users: %zu; primitives: %zu", mesh.users.size(),
-                    mesh.primitives.size());
-        if (mesh.users.empty()) {
-            ImGui::TextUnformatted("Unused resource; no object instance is invented.");
-        } else if (mesh.users.size() > 1) {
-            ImGui::TextUnformatted("Shared mesh resource.");
-        }
+    if (truncated) {
+        const auto name = browser_row_name(state, row, scene);
+        const auto fallback = name.empty() ? fallback_name(row) : std::string{};
+        browser_text(name.empty() ? std::string_view{fallback} : name);
     }
+    draw_browser_row_summary(state, row, scene);
     ImGui::EndTooltip();
 }
 [[nodiscard]] std::array<char, 96> row_scope(const BrowserRow& row,
@@ -322,7 +213,7 @@ void row_tooltip(const DocumentBrowserState& state, const BrowserRow& row, const
 }
 
 void disclosure_and_glyph(BrowserPanelContext& context, BrowserProjection& projection,
-                          BrowserRow& row, float height)
+                          BrowserRow& row, float height, BrowserObservedRow* observation)
 {
     if (row.expandable) {
         if (ImGui::ArrowButton("##expand", row.expanded ? ImGuiDir_Down : ImGuiDir_Right)) {
@@ -333,10 +224,17 @@ void disclosure_and_glyph(BrowserPanelContext& context, BrowserProjection& proje
     } else {
         ImGui::Dummy({height, height});
     }
+    if (observation && row.expandable) {
+        observation->disclosure = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+        observation->disclosure_id = ImGui::GetItemID();
+    }
     ImGui::SameLine();
     const auto glyph_position = ImGui::GetCursorScreenPos();
-    draw_glyph(row_glyph(row, context.frame.hierarchy.browser, *context.scene.scene),
-               glyph_position, height);
+    const auto glyph =
+        browser_row_glyph(row, context.frame.hierarchy.browser, *context.scene.scene);
+    if (observation)
+        observation->glyph = glyph;
+    draw_browser_glyph(glyph, glyph_position, height);
     ImGui::Dummy({height, height});
     ImGui::SameLine();
 }
@@ -379,7 +277,7 @@ void keyboard_expansion(DocumentBrowserState& state, BrowserProjection& projecti
 }
 
 void draw_name(BrowserPanelContext& context, BrowserProjection& projection, std::size_t row_index,
-               float height)
+               float height, BrowserObservedRow* observation)
 {
     const auto& row = projection.rows[row_index];
     auto& state = context.frame.hierarchy.browser;
@@ -387,7 +285,7 @@ void draw_name(BrowserPanelContext& context, BrowserProjection& projection, std:
         ImGui::SetNextItemSelectionUserData(static_cast<ImGuiSelectionUserData>(row_index));
     }
     const bool selected = row.key && context.tools.selection().browser_selected(*row.key);
-    const float width = std::max(1.0F, ImGui::GetContentRegionAvail().x - height - 4);
+    const float width = std::max(1.0F, ImGui::GetContentRegionAvail().x);
     ImGui::Selectable("##row", selected,
                       row.key ? ImGuiSelectableFlags_None : ImGuiSelectableFlags_Disabled,
                       {width, height});
@@ -395,12 +293,17 @@ void draw_name(BrowserPanelContext& context, BrowserProjection& projection, std:
     keyboard_expansion(state, projection, row_index);
     const auto minimum = ImGui::GetItemRectMin();
     const auto maximum = ImGui::GetItemRectMax();
-    name_and_mesh_suffix(state, row, *context.scene.scene, minimum,
-                         {maximum.x - ImGui::GetFontSize(), maximum.y});
+    const bool truncated = name_and_mesh_suffix(state, row, *context.scene.scene, minimum,
+                                                {maximum.x - ImGui::GetFontSize(), maximum.y});
+    if (observation) {
+        observation->name = {minimum, maximum};
+        observation->name_id = ImGui::GetItemID();
+        observation->context_id = ImGui::GetID("##context");
+        observation->truncated = truncated;
+    }
     resource_marker(state, row, minimum, maximum);
     row_context_menu(context, row);
-    row_tooltip(state, row, *context.scene.scene);
-    visibility_control(context, row, row_index);
+    row_tooltip(state, row, *context.scene.scene, truncated);
 }
 } // namespace
 
@@ -410,11 +313,31 @@ void draw_browser_row(BrowserPanelContext& context, BrowserProjection& projectio
     auto& row = projection.rows[row_index];
     const auto id = row_scope(row, context.frame.hierarchy.browser);
     ImGui::PushID(id.data());
-    const float indent = static_cast<float>(row.depth) * ImGui::GetFontSize() * 0.65F;
-    ImGui::Indent(indent);
-    disclosure_and_glyph(context, projection, row, height);
-    draw_name(context, projection, row_index, height);
-    ImGui::Unindent(indent);
+    BrowserObservedRow* observation = nullptr;
+    if (auto* ui = context.frame.browser_observation; ui && ui->row_count < ui->rows.size()) {
+        observation = &ui->rows[ui->row_count++];
+        observation->row = row_index;
+    }
+    ImGui::TableNextRow(0, height);
+    ImGui::TableSetColumnIndex(0);
+    // Deep trees keep usable text/eye targets. Exact depth remains in the tooltip.
+    const float maximum_indent = std::max(0.0F, ImGui::GetContentRegionAvail().x - 6 * height);
+    const float indent =
+        std::min(static_cast<float>(row.depth) * ImGui::GetFontSize() * 0.65F, maximum_indent);
+    if (indent > 0)
+        ImGui::Indent(indent);
+    disclosure_and_glyph(context, projection, row, height, observation);
+    draw_name(context, projection, row_index, height, observation);
+    if (indent > 0)
+        ImGui::Unindent(indent);
+    ImGui::TableSetColumnIndex(1);
+    const auto cursor = ImGui::GetCursorScreenPos();
+    visibility_control(context, row, row.resource_row.value_or(row_index));
+    if (observation && (ImGui::GetItemRectMin().x >= cursor.x)) {
+        observation->visibility = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+        observation->visibility_id = ImGui::GetItemID();
+    }
+    draw_browser_resource_columns(context, projection, row);
     ImGui::PopID();
 }
 } // namespace elf3d::viewer

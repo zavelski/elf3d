@@ -13,6 +13,7 @@
 *.ttf binary
 *.glb binary
 *.ibl binary
+*.pfm binary
 *.zip binary
 *.7z binary
 *.tar binary

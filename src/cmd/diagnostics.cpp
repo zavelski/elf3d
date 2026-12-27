@@ -29,7 +29,7 @@ class ConsoleSink final : public LogSink {
 };
 
 void print_diagnostic(std::string_view stage, LogLevel level, std::string_view code,
-                      std::string_view message, std::optional<std::string_view> context)
+                      std::string_view message, const std::optional<std::string>& context)
 {
     std::string text{stage};
     text += " [";
@@ -122,10 +122,8 @@ void print_report(const ModelLoadReport& report)
         const auto level = diagnostic.severity == ModelLoadDiagnosticSeverity::warning
                                ? LogLevel::warning
                                : LogLevel::info;
-        const auto context = diagnostic.source_context.has_value()
-                                 ? std::optional<std::string_view>{*diagnostic.source_context}
-                                 : std::nullopt;
-        print_diagnostic("load", level, code_name(diagnostic.code), diagnostic.message, context);
+        print_diagnostic("load", level, code_name(diagnostic.code), diagnostic.message,
+                         diagnostic.source_context);
     }
 }
 
@@ -147,10 +145,8 @@ void print_report(const ModelWriteReport& report)
         const auto level = diagnostic.severity == ModelWriteDiagnosticSeverity::warning
                                ? LogLevel::warning
                                : LogLevel::info;
-        const auto context = diagnostic.source_context.has_value()
-                                 ? std::optional<std::string_view>{*diagnostic.source_context}
-                                 : std::nullopt;
-        print_diagnostic("save", level, code_name(diagnostic.code), diagnostic.message, context);
+        print_diagnostic("save", level, code_name(diagnostic.code), diagnostic.message,
+                         diagnostic.source_context);
     }
 }
 

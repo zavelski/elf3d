@@ -43,12 +43,26 @@ struct DisplayResolveResources {
     GLint texture_uniform = -1;
     GLint exposure_uniform = -1;
     GLint tone_mapping_uniform = -1;
+    GLint background_color_uniform = -1;
+    GLint background_fixed_uniform = -1;
+    [[nodiscard]] bool valid() const noexcept;
+};
+struct OcclusionProgram {
+    GLuint program = 0;
+    GLuint vertex_array = 0;
+    GLint depth = -1;
+    GLint diffuse = -1;
+    GLint obscurance = -1;
+    GLint projection = -1;
+    GLint strength = -1;
+    GLint composite = -1;
     [[nodiscard]] bool valid() const noexcept;
 };
 struct SharedShaderResources {
     PickingResources picking;
     OverlayResources overlay;
     DisplayResolveResources display_resolve;
+    OcclusionProgram ambient_occlusion;
     [[nodiscard]] bool ready(ShaderPipelineKind kind) const noexcept;
 };
 // Called only by the owning context teardown; these values hold no state owner.

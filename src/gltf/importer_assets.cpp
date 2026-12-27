@@ -101,8 +101,11 @@ namespace elf3d::gltf::importer_detail {
 
 [[nodiscard]] Error invalid_image_buffer_view_error(const cgltf_buffer_view& view)
 {
-    return Error{view.size > image::maximum_encoded_bytes ? ErrorCode::image_resource_limit_exceeded
-                                                          : ErrorCode::image_range_out_of_bounds,
+    if (view.size > image::maximum_encoded_bytes) {
+        return Error{ErrorCode::image_resource_limit_exceeded,
+                     "A GLB image buffer view exceeds the 128 MiB encoded-byte limit"};
+    }
+    return Error{ErrorCode::image_range_out_of_bounds,
                  "A GLB image buffer view is empty or outside its source buffer"};
 }
 
@@ -160,6 +163,68 @@ namespace elf3d::gltf::importer_detail {
     return image::decode_image(encoded.bytes);
 }
 
+// Only already imported image IDs are candidates: their pixels were decoded
+// from these exact bytes. Records and metadata stay distinct; immutable bytes
+// use the existing Model snapshot lifetime.
+[[nodiscard]] std::optional<ImageView> matching_image(const EncodedImage& encoded,
+                                                      const DocumentBuilder& builder,
+                                                      const ImageImportState& images)
+{
+    for (const auto id : images.recent_images) {
+        if (!id.is_valid())
+            continue;
+        const auto candidate = builder.image(id).value();
+        if (candidate.source_mime_type == encoded.mime &&
+            candidate.source_bytes.size() == encoded.bytes.size() &&
+            std::equal(encoded.bytes.begin(), encoded.bytes.end(), candidate.source_bytes.begin()))
+            return candidate;
+    }
+    return std::nullopt;
+}
+// Record the alpha proof while the loader owns the decoded bytes. Never infer
+// recoverability from a MIME type or signature supplied by a Model caller.
+[[nodiscard]] std::optional<bool> decoded_opacity(ModelImageMimeType mime,
+                                                  std::span<const std::byte> pixels) noexcept
+{
+    if (mime == ModelImageMimeType::jpeg)
+        return true;
+    if (mime != ModelImageMimeType::png)
+        return std::nullopt;
+    for (std::size_t offset = 3; offset < pixels.size(); offset += 4)
+        if (pixels[offset] != std::byte{255})
+            return false;
+    return true;
+}
+[[nodiscard]] Result<ImageId> create_imported_image(EncodedImage&& encoded,
+                                                    DocumentBuilder& builder,
+                                                    const ImageImportState& images,
+                                                    std::uint64_t& decoded_total)
+{
+    if (const auto previous = matching_image(encoded, builder, images)) {
+        // Limits count logical image bytes even when immutable storage is shared.
+        if (!checked_add(decoded_total, previous->pixels.size(), maximum_total_decoded_image_bytes))
+            return Error{ErrorCode::image_resource_limit_exceeded,
+                         maximum_total_decoded_image_error_message};
+        return builder.create_image_snapshot(previous->id);
+    }
+    auto decoded = decode_imported_image(encoded);
+    if (!decoded)
+        return decoded.error();
+    if (!checked_add(decoded_total, decoded.value().pixels.size(),
+                     maximum_total_decoded_image_bytes))
+        return Error{ErrorCode::image_resource_limit_exceeded,
+                     maximum_total_decoded_image_error_message};
+    const ModelImageDescription description{decoded.value().width,
+                                            decoded.value().height,
+                                            PixelFormat::rgba8_unorm,
+                                            {},
+                                            encoded.mime,
+                                            {}};
+    const auto opaque = decoded_opacity(encoded.mime, decoded.value().pixels);
+    return builder.create_image_owned(description, std::move(decoded.value().pixels),
+                                      std::move(encoded.bytes), opaque);
+}
+
 Result<ImageId> image_for(const cgltf_data& data, const cgltf_image* source,
                           const std::filesystem::path& gltf_path, DocumentBuilder& builder,
                           ImageImportState& images)
@@ -185,29 +250,17 @@ Result<ImageId> image_for(const cgltf_data& data, const cgltf_image* source,
                      "Imported scene images exceed the 512 MiB encoded-image limit"};
     }
 
-    Result<image::DecodedImage> decoded = decode_imported_image(encoded.value());
-    if (!decoded) {
-        return decoded.error();
-    }
-
     std::uint64_t decoded_total = images.budget.decoded_bytes;
-    if (!checked_add(decoded_total, static_cast<std::uint64_t>(decoded.value().pixels.size()),
-                     maximum_total_decoded_image_bytes)) {
-        return Error{ErrorCode::image_resource_limit_exceeded,
-                     maximum_total_decoded_image_error_message};
-    }
-
-    const Result<ImageId> created = builder.create_image_owned(
-        ModelImageDescription{decoded.value().width, decoded.value().height,
-                              PixelFormat::rgba8_unorm, decoded.value().pixels,
-                              encoded.value().mime, encoded.value().bytes},
-        std::move(decoded.value().pixels), std::move(encoded.value().bytes));
+    const auto created =
+        create_imported_image(std::move(encoded).value(), builder, images, decoded_total);
     if (!created) {
         return created.error();
     }
     images.budget.encoded_bytes = encoded_total;
     images.budget.decoded_bytes = decoded_total;
     images.ids[index] = created.value();
+    images.recent_images[images.next_recent_image] = created.value();
+    images.next_recent_image = (images.next_recent_image + 1) % images.recent_images.size();
     return created.value();
 }
 
@@ -441,14 +494,27 @@ Result<ImageId> image_for(const cgltf_data& data, const cgltf_image* source,
     return created.value();
 }
 
-Result<void> import_resource_tables(ImportState& state)
+[[nodiscard]] Result<void> import_retained_images(ImportState& state)
 {
     for (cgltf_size index = 0; index < state.data.images_count; ++index) {
         const auto image = image_for(state.data, &state.data.images[index], state.gltf_path,
                                      state.builder, state.ids.images);
-        if (!image)
-            return image.error();
+        if (!image) {
+            if (image.error().code() != ErrorCode::image_decode_failed)
+                return image.error();
+            add_diagnostic(state.diagnostics, ModelLoadDiagnosticCategory::texture,
+                           ModelLoadDiagnosticCode::texture_fallback,
+                           std::string{"Undecodable image was omitted: "} + image.error().message(),
+                           "image " + std::to_string(index));
+        }
     }
+    return {};
+}
+
+Result<void> import_resource_tables(ImportState& state)
+{
+    if (const auto images = import_retained_images(state); !images)
+        return images.error();
     for (cgltf_size index = 0; index < state.data.samplers_count; ++index) {
         const auto sampler = sampler_for(state.data, &state.data.samplers[index], state.builder,
                                          state.ids.samplers, state.default_sampler);
@@ -457,7 +523,9 @@ Result<void> import_resource_tables(ImportState& state)
     }
     for (cgltf_size index = 0; index < state.data.textures_count; ++index) {
         const auto texture = texture_for(state, &state.data.textures[index]);
-        if (!texture)
+        // Material import applies its existing per-slot fallback to this image.
+        // Invalid references, ranges, samplers and resource limits remain errors.
+        if (!texture && texture.error().code() != ErrorCode::image_decode_failed)
             return texture.error();
     }
     const TexcoordAvailability available{true, true};

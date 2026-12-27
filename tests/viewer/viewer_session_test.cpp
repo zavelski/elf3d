@@ -205,6 +205,8 @@ class FileApplication final : public Application {
 }
 } // namespace
 
+int run_viewer_panel_session_tests(const char* fixture_prefix);
+
 int run_viewer_session_tests(const char* output_prefix)
 {
     const std::string prefix{output_prefix};
@@ -226,5 +228,5 @@ int run_viewer_session_tests(const char* output_prefix)
                    ? 77
                    : 1;
     }
-    return application.passed() ? 0 : 1;
+    return application.passed() ? run_viewer_panel_session_tests(output_prefix) : 1;
 }

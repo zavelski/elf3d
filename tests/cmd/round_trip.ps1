@@ -6,7 +6,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = [IO.Path]::GetFullPath((Join-Path $WorkRoot 'cmd-round-trip'))
-$workPrefix = [IO.Path]::GetFullPath($WorkRoot).TrimEnd('\','/')+'\'
+$workPrefix = [IO.Path]::GetFullPath($WorkRoot).TrimEnd('\','/')+[IO.Path]::DirectorySeparatorChar
 if (!$root.StartsWith($workPrefix,[StringComparison]::OrdinalIgnoreCase)) { throw 'Check workspace escapes its root.' }
 function Remove-CheckWorkspace {
     if (!(Test-Path -LiteralPath $root)) { return }
@@ -96,17 +96,22 @@ New-Item -ItemType Directory -Path (Join-Path $root 'preserved.bin') | Out-Null
 Invoke-Cmd @('--input', $source, '--output', $preserved, '--rotate', '0', '0', '0') 1 'save'
 if ((Get-Content $preserved -Raw).Trim() -ne 'original-output') { throw 'Failed export replaced existing output.' }
 
-# Failure while backing up a locked final image must roll back every artifact.
-$locked = Join-Path $root 'locked.gltf'
-Invoke-Cmd @('--input', $source, '--output', $locked, '--rotate', '0', '0', '0')
-$artifacts = @(Get-ChildItem -LiteralPath $root -File -Filter 'locked.*')
-$before = @($artifacts | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash })
-$lockedImage = @($artifacts | Where-Object Extension -EQ '.png')[0].FullName
-$lock = [IO.File]::Open($lockedImage, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-try { Invoke-Cmd @('--input', $source, '--output', $locked, '--rotate', '0', '0', '90') 1 'save' }
-finally { $lock.Dispose() }
-$after = @($artifacts | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash })
-if (($before -join ';') -ne ($after -join ';')) { throw 'Export rollback changed existing destination artifacts.' }
+# Windows sharing locks prevent rename; POSIX permits rename of an open file.
+if ($IsWindows) {
+    # Failure while backing up a locked final image must roll back every artifact.
+    $locked = Join-Path $root 'locked.gltf'
+    Invoke-Cmd @('--input', $source, '--output', $locked, '--rotate', '0', '0', '0')
+    $artifacts = @(Get-ChildItem -LiteralPath $root -File -Filter 'locked.*')
+    $before = @($artifacts | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash })
+    $lockedImage = @($artifacts | Where-Object Extension -EQ '.png')[0].FullName
+    $lock = [IO.File]::Open($lockedImage, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try { Invoke-Cmd @('--input', $source, '--output', $locked, '--rotate', '0', '0', '90') 1 'save' }
+    finally { $lock.Dispose() }
+    $after = @($artifacts | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash })
+    if (($before -join ';') -ne ($after -join ';')) { throw 'Export rollback changed existing destination artifacts.' }
+} else {
+    Write-Host 'SKIPPED Windows exclusive-file-lock rollback: POSIX permits rename of an open file.'
+}
 
 $alias = Join-Path $root 'alias.glb'
 New-Item -ItemType HardLink -Path $alias -Target $source | Out-Null
@@ -128,15 +133,15 @@ Invoke-Cmd @('--input', $unicodeJson, '--output', $unicodeReloaded, '--rotate', 
 & $Verifier verify $source $unicodeReloaded rotate
 if ($LASTEXITCODE -ne 0) { throw 'Unicode glTF sidecar round trip failed.' }
 
-# Rotating a distant camera can overflow its finite float matrix; do not publish output.
+# Rotating a distant camera can overflow its binary64 matrix. Reject the incomplete output.
 $overflowInput = Join-Path $root 'overflow.gltf'
 $overflow = Get-Content (Join-Path $root 'source.gltf') -Raw | ConvertFrom-Json
 if (-not $overflow.nodes[3].PSObject.Properties['matrix']) {
     # Omitted glTF matrices mean identity; make it explicit before editing the fixture.
     $overflow.nodes[3] | Add-Member -NotePropertyName matrix -NotePropertyValue @(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1)
 }
-$overflow.nodes[3].matrix[12] = 3.4028234663852886e38
-$overflow.nodes[3].matrix[13] = 3.4028234663852886e38
+$overflow.nodes[3].matrix[12] = [double]::MaxValue
+$overflow.nodes[3].matrix[13] = [double]::MaxValue
 $overflow | ConvertTo-Json -Depth 100 | Set-Content $overflowInput -Encoding utf8
 Invoke-Cmd @('--input', $overflowInput, '--output', $output, '--rotate', '0', '0', '-45') 1 'transform'
 if (Test-Path $output) { throw 'Matrix overflow wrote output.' }

@@ -1,6 +1,8 @@
 #include "auxiliary_preparation_checks.h"
+#include <backend_opengl/device_occlusion.h>
 #include <backend_opengl/device_shared_preparation.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
@@ -136,11 +138,11 @@ void count_phase(Phase phase, std::array<std::size_t, 3>& counts)
     }
     return failure("Auxiliary preparation retirement did not finish");
 }
-[[nodiscard]] Result<void> abandoned(unsigned units)
+[[nodiscard]] Result<void> abandoned(unsigned units, ShaderPipelineKind kind)
 {
     NativeState owner;
     {
-        SharedGraphicsPreparation preparation{owner.state(), ShaderPipelineKind::overlay};
+        SharedGraphicsPreparation preparation{owner.state(), kind};
         for (unsigned unit = 0; unit < units; ++unit) {
             const auto step = preparation.advance();
             if (!step)
@@ -153,8 +155,7 @@ void count_phase(Phase phase, std::array<std::size_t, 3>& counts)
         if (preparation.request())
             return failure("Retired auxiliary preparation remained usable");
     }
-    return owner.exclusive() &&
-                   !owner.state()->shared_resources().ready(ShaderPipelineKind::overlay)
+    return owner.exclusive() && !owner.state()->shared_resources().ready(kind)
                ? Result<void>{}
                : Result<void>{
                      failure("Abandoned auxiliary preparation retained an owner or cache")};
@@ -204,25 +205,60 @@ void count_phase(Phase phase, std::array<std::size_t, 3>& counts)
     return owner.exclusive() ? Result<void>{}
                              : Result<void>{failure("Shared cache owns a teardown-state cycle")};
 }
-[[nodiscard]] Result<void> read_expected(RenderTarget& target, float exposure)
+[[nodiscard]] Result<void> read_expected(RenderTarget& target, Color4 linear,
+                                         const DisplayTransform& transform)
 {
-    DisplayTransform transform;
-    transform.exposure_ev = exposure;
-    transform.tone_mapping = ToneMappingMode::none;
     target.set_display_transform(transform);
-    constexpr Color4 linear{0.125F, 0.125F, 0.125F, 1};
     if (const auto cleared = target.clear(linear); !cleared)
         return cleared.error();
     std::array<std::uint8_t, 64> pixels{};
     if (const auto read = target.read_color_pixels(pixels); !read)
         return read.error();
-    const auto expected =
-        static_cast<int>(std::lround(resolve_display_color(linear, transform).red * 255.0F));
-    for (std::size_t pixel = 0; pixel < 16; ++pixel)
-        if (std::abs(int{pixels[pixel * 4]} - expected) > 1)
-            return failure("Shared display shader mixed independent target color/exposure state");
+    const auto color = resolve_display_color(linear, transform);
+    const std::array expected{color.red, color.green, color.blue, color.alpha};
+    for (std::size_t i = 0; i < pixels.size(); ++i) {
+        const auto channel = static_cast<int>(std::lround(expected[i % expected.size()] * 255.0F));
+        if (std::abs(int{pixels[i]} - channel) > 1)
+            return failure(
+                "Shared display shader disagrees with the target's CPU display transform");
+    }
     return {};
 }
+[[nodiscard]] Result<void> release_occlusion_target(RenderTarget& target, GLuint framebuffer)
+{
+    GLint diffuse = 0, depth = 0;
+    {
+        AllocationStateGuard guard;
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+        glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT1,
+                                              GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &diffuse);
+        glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT2,
+                                              GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &depth);
+    }
+    if (diffuse == 0 || depth == 0 || !target.resize({0, 0}) || glIsFramebuffer(framebuffer) ||
+        glIsTexture(static_cast<GLuint>(diffuse)) || glIsTexture(static_cast<GLuint>(depth)) ||
+        target.ambient_occlusion_bytes() != 0)
+        return failure("SSAO native objects survived target release");
+    return {};
+}
+
+[[nodiscard]] Result<void> occlusion_lifetime(Device& device)
+{
+    for (const unsigned unit : {2U, 13U, 20U})
+        if (const auto cleaned = abandoned(unit, ShaderPipelineKind::ambient_occlusion); !cleaned)
+            return cleaned.error();
+    auto target = device.create_render_target({17, 15});
+    if (!target)
+        return target.error();
+    const auto surfaces = prepare_occlusion_target(*target.value());
+    if (!surfaces)
+        return surfaces.error();
+    const auto reused = prepare_occlusion_target(*target.value());
+    if (!reused || reused.value() != surfaces.value())
+        return failure("SSAO target was not reused at the same extent");
+    return release_occlusion_target(*target.value(), surfaces.value());
+}
+
 [[nodiscard]] Result<void> independent_targets(Device& device)
 {
     auto first = device.create_render_target({4, 4});
@@ -233,25 +269,87 @@ void count_phase(Phase phase, std::array<std::size_t, 3>& counts)
         return second.error();
     if (first.value()->color_texture() == second.value()->color_texture())
         return failure("Independent targets share their display texture");
-    if (const auto read = read_expected(*first.value(), 0); !read)
+    constexpr Color4 gray{0.125F, 0.125F, 0.125F, 1};
+    constexpr DisplayTransform none{0, ToneMappingMode::none};
+    if (const auto read = read_expected(*first.value(), gray, none); !read)
         return read.error();
-    if (const auto read = read_expected(*second.value(), 1); !read)
+    if (const auto read = read_expected(*second.value(), gray, {1, ToneMappingMode::none}); !read)
         return read.error();
-    return read_expected(*first.value(), 0);
+    if (const auto read = read_expected(*first.value(), gray, none); !read)
+        return read.error();
+    return read_expected(*first.value(), {0.001F, 0.002F, 0.004F, 0.5F}, {});
+}
+
+Result<void> fixed_background(RenderTarget& target, ToneMappingMode mode, float exposure)
+{
+    DisplayTransform transform{exposure, mode, BackgroundDisplayMode::fixed};
+    target.set_display_transform(transform);
+    if (const auto cleared = target.clear({1, 1, 1, 1}); !cleared)
+        return cleared.error();
+    std::array<std::uint8_t, 64> image{};
+    if (const auto read = target.read_color_pixels(image); !read)
+        return read.error();
+    for (const auto value : image)
+        if (value != 255)
+            return failure("Fixed background was exposed or tone mapped instead of staying white");
+    // Both display modes must work on the same retained HDR target.
+    transform.background_mode = BackgroundDisplayMode::scene;
+    target.set_display_transform(transform);
+    if (const auto read = target.read_color_pixels(image); !read)
+        return read.error();
+    const auto expected = std::clamp(
+        static_cast<int>(std::lround(resolve_display_color({1, 1, 1, 1}, transform).red * 255)), 0,
+        255);
+    if (std::abs(int{image[0]} - expected) > 1 || image[3] != 255)
+        return failure("Legacy background transfer changed after a fixed-background resolve");
+    return {};
+}
+
+Result<void> translucent_background(RenderTarget& target)
+{
+    target.set_display_transform({3, ToneMappingMode::standard, BackgroundDisplayMode::fixed});
+    if (const auto cleared = target.clear({.25F, .5F, .75F, .5F}); !cleared)
+        return cleared.error();
+    std::array<std::uint8_t, 64> image{};
+    if (const auto read = target.read_color_pixels(image); !read)
+        return read.error();
+    constexpr std::array expected{137, 188, 225, 128};
+    for (std::size_t channel = 0; channel < expected.size(); ++channel)
+        if (std::abs(int{image[channel]} - expected[channel]) > 1)
+            return failure("Fixed background changed its selected color or alpha");
+    return {};
+}
+
+Result<void> background_modes(Device& device)
+{
+    auto target = device.create_render_target({4, 4});
+    if (!target)
+        return target.error();
+    for (const auto mode :
+         {ToneMappingMode::none, ToneMappingMode::standard, ToneMappingMode::pbr_neutral})
+        for (const auto exposure : {-4.0F, 2.0F})
+            if (const auto checked = fixed_background(*target.value(), mode, exposure); !checked)
+                return checked.error();
+    return translucent_background(*target.value());
 }
 } // namespace
 elf3d::Result<void> verify_auxiliary_preparation(elf3d::graphics::Device& device)
 {
-    for (const auto kind : {ShaderPipelineKind::picking, ShaderPipelineKind::overlay,
-                            ShaderPipelineKind::display_resolve})
+    for (const auto kind :
+         {ShaderPipelineKind::picking, ShaderPipelineKind::overlay,
+          ShaderPipelineKind::display_resolve, ShaderPipelineKind::ambient_occlusion})
         if (const auto ready = warm(device, kind); !ready)
             return ready.error();
     if (!device.auxiliary_graphics_status().complete())
         return failure("Auxiliary cache is incomplete after warmup");
     for (const unsigned unit : {1U, 2U, 8U, 13U, 16U, 20U})
-        if (const auto cleaned = abandoned(unit); !cleaned)
+        if (const auto cleaned = abandoned(unit, ShaderPipelineKind::overlay); !cleaned)
             return cleaned.error();
+    if (const auto lifetime = occlusion_lifetime(device); !lifetime)
+        return lifetime.error();
     if (const auto interleaved = superseded(); !interleaved)
         return interleaved.error();
-    return independent_targets(device);
+    if (const auto independent = independent_targets(device); !independent)
+        return independent.error();
+    return background_modes(device);
 }

@@ -90,6 +90,28 @@ document_texture_ids(const ModelMaterialDescription& material) noexcept
         runtime_texture_filter(sampler.min_filter), runtime_texture_filter(sampler.mag_filter)};
 }
 
+[[nodiscard]] RuntimeTextureView document_texture_view(const TextureView& texture,
+                                                       const ImageView& image,
+                                                       const SamplerView& sampler,
+                                                       const RuntimeMaterialView& material,
+                                                       RuntimeMaterialTextureSlot slot)
+{
+    const bool lightmap =
+        slot == RuntimeMaterialTextureSlot::occlusion && material.lightmap_intensity;
+    RuntimeTextureView result;
+    result.texture_identity = texture.id.debug_value();
+    result.image_identity = image.id.debug_value();
+    result.document_image = true;
+    result.width = image.width;
+    result.height = image.height;
+    result.pixels = image.pixels;
+    result.sampler = runtime_sampler(sampler.description);
+    if (lightmap || image.deferred_opaque)
+        result.deferred_source = image.source_bytes;
+    result.lightmap = lightmap;
+    return result;
+}
+
 [[nodiscard]] constexpr std::size_t
 runtime_texture_slot_index(RuntimeMaterialTextureSlot slot) noexcept
 {
@@ -303,6 +325,26 @@ bool RuntimePrimitiveView::has_tangent_basis() const noexcept
     return !document_tangents_.empty();
 }
 
+bool RuntimePrimitiveView::has_texcoord(std::uint32_t set) const noexcept
+{
+    if (!compatibility_vertices_.empty())
+        return set < 2 && vertex_layout_ == RuntimeVertexLayout::full;
+    return set == 0 ? !document_texcoord0_.empty() : set == 1 && !document_texcoord1_.empty();
+}
+
+void RuntimePrimitiveView::apply_baked_lighting(const ModelLightmapDescription& map) noexcept
+{
+    // Baked irradiance includes occlusion. Reuse the mutually exclusive linear
+    // binding while keeping both authored textures intact in the Document.
+    const auto slot = runtime_texture_slot_index(RuntimeMaterialTextureSlot::occlusion);
+    document_textures_[slot] = map.texture;
+    material_view.lightmap_intensity = map.intensity;
+    material_view.has_occlusion_texture = true;
+    material_view.occlusion_texture_mapping = RuntimeTextureMapping{map.texcoord_set, {}};
+    material_view.transmission_factor = 0;
+    material_view.clearcoat_factor = 0;
+}
+
 bool RuntimeMaterialView::has_texture(RuntimeMaterialTextureSlot slot) const noexcept
 {
     const std::array<bool, material_texture_slot_count> present{has_base_color_texture,
@@ -323,7 +365,8 @@ bool RuntimeMaterialView::has_texture(RuntimeMaterialTextureSlot slot) const noe
 
 Result<RuntimePrimitiveView>
 Storage::document_runtime_primitive(const ModelPrimitiveBinding& binding,
-                                    PrimitiveId document_primitive) const noexcept
+                                    PrimitiveId document_primitive,
+                                    bool use_lightmap) const noexcept
 {
     if (document_ == nullptr) {
         return Error{ErrorCode::invalid_argument,
@@ -361,7 +404,11 @@ Storage::document_runtime_primitive(const ModelPrimitiveBinding& binding,
     result.document_tangents_ = data.tangents;
     result.vertex_layout_ = document_vertex_layout(data);
     result.indices_ = data.indices;
-    result.document_textures_ = document_texture_ids(material_result.value().description);
+    const auto& material = material_result.value().description;
+    result.document_textures_ = document_texture_ids(material);
+    result.material_view.has_lightmap = prepared.has_lightmap;
+    if (use_lightmap && prepared.has_lightmap)
+        result.apply_baked_lighting(*material.lightmap);
     return result;
 }
 
@@ -445,13 +492,8 @@ Result<RuntimeTextureView> Storage::runtime_texture(const RuntimePrimitiveView& 
         if (!sampler_result) {
             return sampler_result.error();
         }
-        return RuntimeTextureView{texture_result.value().id.debug_value(),
-                                  image_result.value().id.debug_value(),
-                                  true,
-                                  image_result.value().width,
-                                  image_result.value().height,
-                                  image_result.value().pixels,
-                                  runtime_sampler(sampler_result.value().description)};
+        return document_texture_view(texture_result.value(), image_result.value(),
+                                     sampler_result.value(), primitive.material_view, slot);
     }
 
     const Result<const assets::TextureAsset*> texture_result =
@@ -588,6 +630,7 @@ SceneStatistics Storage::statistics() const noexcept
 {
     SceneStatistics result = document_ != nullptr ? document_statistics(document_->statistics())
                                                   : compatibility_statistics(assets_);
+    result.lightmapped_primitives = lightmapped_primitives_;
     add_scene_entity_statistics(result, entities_);
     return result;
 }

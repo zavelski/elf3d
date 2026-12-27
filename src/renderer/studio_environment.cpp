@@ -24,36 +24,51 @@ void advance_shared_phase(SceneResourcePreparation& state, bool ready) noexcept
     }
 }
 } // namespace
-Result<SceneResourceWork>
-Renderer::advance_environment_resources(const GraphicsPreparationBudget& budget)
+std::size_t Renderer::environment_slot(EnvironmentPreset preset) noexcept
 {
+    return static_cast<std::size_t>(preset);
+}
+std::uint64_t Renderer::resident_environment_bytes() const noexcept
+{
+    std::uint64_t bytes = 0;
+    for (const auto& slot : environments_) {
+        if (slot.resources)
+            bytes += slot.resources->resident_bytes;
+    }
+    return bytes;
+}
+Result<SceneResourceWork>
+Renderer::advance_environment_resources(EnvironmentPreset preset,
+                                        const GraphicsPreparationBudget& budget)
+{
+    auto& slot = environments_[environment_slot(preset)];
     SceneResourceWork ready;
     ready.phase = GraphicsPreparationPhase::environment_ready;
     ready.shared_resource = true;
     ready.progressed = true;
-    if (environment_)
+    if (slot.resources)
         return ready;
     if (!environment_source_)
         return Error{ErrorCode::graphics_shutdown,
                      "Renderer studio environment source is unavailable"};
-    if (failed_cleanup_complete(environment_preparation_))
-        environment_preparation_.reset();
-    if (!environment_preparation_)
-        environment_preparation_ = std::make_unique<EnvironmentPreparation>();
-    auto resource = environment_source_->bytes();
+    if (failed_cleanup_complete(slot.preparation))
+        slot.preparation.reset();
+    if (!slot.preparation)
+        slot.preparation = std::make_unique<EnvironmentPreparation>();
+    auto resource = environment_source_->bytes(preset);
     if (!resource) {
-        environment_preparation_->failed = true;
+        slot.preparation->failed = true;
         return resource.error();
     }
-    auto step = environment_preparation_->advance(*device_, resource.value(), budget);
-    if (!step)
-        cache_->preparation_attempt = environment_preparation_->attempt;
-    if (!step)
+    auto step = slot.preparation->advance(*device_, resource.value(), budget);
+    if (!step) {
+        cache_->preparation_attempt = slot.preparation->attempt;
         return step.error();
-    if (environment_preparation_->phase != EnvironmentPreparation::Phase::ready)
+    }
+    if (slot.preparation->phase != EnvironmentPreparation::Phase::ready)
         return step;
-    environment_ = environment_preparation_->take_resources();
-    environment_preparation_.reset(); // every native owner has been moved
+    slot.resources = slot.preparation->take_resources();
+    slot.preparation.reset(); // every native owner has been moved
     return step;
 }
 Result<SceneResourceWork>
@@ -61,16 +76,16 @@ Renderer::advance_scene_environment(SceneResourcePreparation& state,
                                     const GraphicsPreparationBudget& budget)
 {
     if (state.phase == SceneResourcePhase::environment) {
-        auto step = advance_environment_resources(budget);
+        auto& slot = environments_[environment_slot(default_environment_preset)];
+        auto step = advance_environment_resources(default_environment_preset, budget);
         if (step)
-            advance_shared_phase(state, bool(environment_));
+            advance_shared_phase(state, bool(slot.resources));
         return step;
     }
     if (!pipelines_)
         pipelines_ = std::make_unique<PipelineResources>();
     if (state.phase == SceneResourcePhase::pipelines) {
-        const auto kind =
-            pipelines_->ready[0] ? ShaderPipelineKind::extended : ShaderPipelineKind::core;
+        const auto kind = pipelines_->next_kind();
         auto step = pipelines_->advance(*device_, kind, budget);
         if (!step)
             cache_->preparation_attempt = pipelines_->attempt;
@@ -86,23 +101,24 @@ Renderer::advance_scene_environment(SceneResourcePreparation& state,
     return step;
 }
 
-Result<bool> Renderer::ensure_environment_resources()
+Result<bool> Renderer::ensure_environment_resources(EnvironmentPreset preset)
 {
-    if (environment_)
+    const auto& slot = environments_[environment_slot(preset)];
+    if (slot.resources)
         return false;
-    if (environment_preparation_ && environment_preparation_->failed) {
+    if (slot.preparation && slot.preparation->failed) {
         const auto cleaned = complete_retirement();
         if (!cleaned)
             return cleaned.error();
     }
     for (;;) {
-        auto step = advance_environment_resources({});
+        auto step = advance_environment_resources(preset, {});
         if (!step) {
             const auto error = step.error();
             const auto cleaned = complete_retirement();
             return cleaned ? Result<bool>{error} : Result<bool>{cleaned.error()};
         }
-        if (environment_)
+        if (slot.resources)
             return true;
         if (!step.value().progressed)
             return Error{ErrorCode::invalid_argument,
