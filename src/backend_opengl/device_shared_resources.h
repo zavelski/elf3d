@@ -45,6 +45,8 @@ struct DisplayResolveResources {
     GLint tone_mapping_uniform = -1;
     GLint background_color_uniform = -1;
     GLint background_fixed_uniform = -1;
+    GLint outline_mask = -1;
+    GLint outline = -1;
     [[nodiscard]] bool valid() const noexcept;
 };
 struct OcclusionProgram {

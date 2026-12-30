@@ -465,4 +465,45 @@ void RenderStateGuard::set_enabled(GLenum capability, GLboolean enabled) noexcep
     }
 }
 
+void configure_indexed_pass_state(RenderTargetView target, GLuint program) noexcept
+{
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target.framebuffer);
+    glViewport(0, 0, static_cast<GLsizei>(target.extent.width),
+               static_cast<GLsizei>(target.extent.height));
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_FRAMEBUFFER_SRGB);
+    glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_DEPTH_CLAMP);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_PRIMITIVE_RESTART);
+    glDisable(GL_RASTERIZER_DISCARD);
+    glEnable(GL_DEPTH_TEST);
+    glDepthRange(0.0, 1.0);
+    glCullFace(GL_BACK);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glUseProgram(program);
+}
+
+void configure_display_pass(GLuint framebuffer, Extent2D extent,
+                            const DisplayResolveResources& resolve) noexcept
+{
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+    glViewport(0, 0, static_cast<GLsizei>(extent.width), static_cast<GLsizei>(extent.height));
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_FRAMEBUFFER_SRGB);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_DEPTH_CLAMP);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_PRIMITIVE_RESTART);
+    glDisable(GL_RASTERIZER_DISCARD);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_FALSE);
+    glUseProgram(resolve.program);
+    glBindVertexArray(resolve.vertex_array);
+}
 } // namespace elf3d::backend::opengl::device_detail

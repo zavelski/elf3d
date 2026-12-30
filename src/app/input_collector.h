@@ -31,6 +31,10 @@ void accumulate_wheel_delta(Float2& accumulated, double x_offset, double y_offse
 class InputCollector final {
   public:
     void install(GLFWwindow& window) noexcept;
+    [[nodiscard]] bool window_maximized() const noexcept
+    {
+        return window_maximized_;
+    }
     [[nodiscard]] InputSnapshot capture(const WindowSnapshot& window_snapshot,
                                         bool text_input_owned) noexcept;
     [[nodiscard]] std::span<const std::string_view> dropped_files() const noexcept;
@@ -49,10 +53,12 @@ class InputCollector final {
     void add_wheel(double x_offset, double y_offset) noexcept;
     void add_dropped_paths(int path_count, const char** paths);
 
+    static void maximize_callback(GLFWwindow* window, int maximized) noexcept;
     static void scroll_callback(GLFWwindow* window, double x_offset, double y_offset) noexcept;
     static void drop_callback(GLFWwindow* window, int path_count, const char** paths) noexcept;
 
     GLFWwindow* window_ = nullptr;
+    bool window_maximized_ = false;
     std::array<bool, static_cast<std::size_t>(InputButton::count)> previous_buttons_{};
     std::array<std::chrono::steady_clock::time_point, static_cast<std::size_t>(InputButton::count)>
         last_click_time_{};

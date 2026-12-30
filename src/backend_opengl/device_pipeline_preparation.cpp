@@ -67,13 +67,17 @@ GLenum native_stage(ShaderStage stage) noexcept
         return GL_GEOMETRY_SHADER;
     return stage == ShaderStage::fragment ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER;
 }
+bool edge_interface(ShaderUniformInterface interface) noexcept
+{
+    return interface == ShaderUniformInterface::inspection_edges ||
+           interface == ShaderUniformInterface::pbr_edges ||
+           interface == ShaderUniformInterface::extended_edges_ao;
+}
 bool valid_interface(ShaderUniformInterface interface, const UniformLocations& uniforms) noexcept
 {
     if (interface == ShaderUniformInterface::extended_ao)
         return uniforms.valid(true);
-    if (interface == ShaderUniformInterface::inspection_edges ||
-        interface == ShaderUniformInterface::pbr_edges ||
-        interface == ShaderUniformInterface::extended_edges_ao) {
+    if (edge_interface(interface)) {
         const bool surface =
             interface == ShaderUniformInterface::inspection_edges
                 ? inspection_uniforms_valid(uniforms)

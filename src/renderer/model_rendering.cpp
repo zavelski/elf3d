@@ -179,10 +179,10 @@ Result<void> Renderer::bind_baked_pbr(const scene::Storage& scene, const RenderI
     // both cached versions immutable when different viewports share a scene.
     RenderItem baked = item;
     baked.lightmapped = true;
-    const auto index = cached_draw_packet_index(scene, baked, pass.statistics);
-    if (!index)
-        return index.error();
-    const auto& packet = draw_packet(scene, baked, index.value());
+    const auto baked_packet = cached_draw_packet(scene, baked, pass.statistics);
+    if (!baked_packet)
+        return baked_packet.error();
+    const auto& packet = *baked_packet.value();
     constexpr auto slot = static_cast<std::size_t>(MaterialTextureSlot::occlusion);
     ELF3D_ASSERT(packet.lightmap_intensity && packet.has_textures[slot]);
     prepared.has_textures[slot] = true;

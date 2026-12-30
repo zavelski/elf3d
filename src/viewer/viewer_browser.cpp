@@ -492,7 +492,9 @@ build_open_modal(FileBrowserState& browser, const ViewerPreferencesState& prefer
 
     push_professional_dialog_style();
 
-    ImGui::SetNextWindowSize(ImVec2{1120.0F, 720.0F}, ImGuiCond_Appearing);
+    const auto work = ImGui::GetMainViewport()->WorkSize;
+    ImGui::SetNextWindowSize({std::min(work.x * .96F, 1120.F), std::min(work.y * .94F, 720.F)},
+                             ImGuiCond_Appearing);
     constexpr float maximum_dialog_size = std::numeric_limits<float>::max();
     ImGui::SetNextWindowSizeConstraints(ImVec2{820.0F, 540.0F},
                                         ImVec2{maximum_dialog_size, maximum_dialog_size});
@@ -712,7 +714,9 @@ build_save_modal(FileBrowserState& browser, const ViewerPreferencesState& prefer
 
     std::optional<FileDialogResult> result;
     push_professional_dialog_style();
-    ImGui::SetNextWindowSize(ImVec2{1120.0F, 720.0F}, ImGuiCond_Appearing);
+    const auto work = ImGui::GetMainViewport()->WorkSize;
+    ImGui::SetNextWindowSize({std::min(work.x * .96F, 1120.F), std::min(work.y * .94F, 720.F)},
+                             ImGuiCond_Appearing);
     if (ImGui::BeginPopupModal("Save Model As", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         refresh_file_browser_entries(browser);
         ImGui::TextColored(ImVec4{0.455F, 0.725F, 0.900F, 1.00F}, "GLTF 2.0 EXPORT");

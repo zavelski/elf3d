@@ -526,9 +526,9 @@ class FakeDevice final : public elf3d::graphics::Device {
                                     "Fake batch item requires a mesh"};
             }
 
-            const elf3d::Result<void> result = draw_indexed(
-                target, optical && index >= batch.occlusion_count ? *optical : pipeline,
-                *meshes[index], descriptions[index]);
+            const elf3d::Result<void> result =
+                draw_indexed(target, optical && index >= batch.opaque_count ? *optical : pipeline,
+                             *meshes[index], descriptions[index]);
             if (!result) {
                 return result.error();
             }

@@ -78,6 +78,7 @@ struct BrowserRow {
     std::uint32_t direct_children = 0;
     bool expandable = false;
     bool expanded = false;
+    bool direct_match = false;
     bool included = false;
     bool shown = false;
     std::uint64_t vertices = 0, triangles = 0, primitives = 0;
@@ -93,11 +94,25 @@ template <class Id> [[nodiscard]] Id browser_row_id(const BrowserRow& row) noexc
     return *value;
 }
 
+struct BrowserFilterSnapshot {
+    std::array<char, 256> search{};
+    BrowserFilter filter = BrowserFilter::all;
+    BrowserVisibilityFilter visibility = BrowserVisibilityFilter::all;
+    std::optional<MaterialId> material;
+    float scroll = 0;
+};
+
 struct BrowserProjection {
     enum class Phase { match, ancestors, visible, sort, clear_ordinals, fill_ordinals, complete };
     std::vector<BrowserRow> rows;
     std::vector<std::size_t> visible;
     std::vector<std::size_t> pending_visible;
+    std::vector<std::size_t> matches, pending_matches;
+    std::optional<std::size_t> match_index, path_row, top_row;
+    std::optional<BrowserFilterSnapshot> previous_filters;
+    std::optional<float> restore_scroll;
+    float scroll = 0;
+    int find_direction = 0;
     std::vector<std::optional<std::size_t>> visible_ordinals, pending_ordinals;
     std::vector<std::size_t> sort_output;
     std::size_t sort_width = 1, sort_begin = 0, sort_left = 0, sort_right = 0, sort_middle = 0,

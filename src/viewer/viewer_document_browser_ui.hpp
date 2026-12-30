@@ -65,6 +65,7 @@ void apply_browser_selection_requests(BrowserPanelContext& context,
                                       const ImGuiMultiSelectIO& io, bool resources);
 [[nodiscard]] const char* browser_text_end(std::string_view text) noexcept;
 void browser_text(std::string_view text);
+[[nodiscard]] bool browser_tooltip_ready() noexcept;
 void draw_browser_eye(BrowserVisibility local, BrowserVisibility effective);
 [[nodiscard]] BrowserGlyph browser_row_glyph(const BrowserRow& row,
                                              const DocumentBrowserState& state, const Scene& scene);

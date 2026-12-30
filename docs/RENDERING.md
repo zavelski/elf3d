@@ -3,6 +3,16 @@
 Elf3D renders glTF scenes into an off-screen viewport texture that the host
 application presents in its interface.
 
+## Transient outlines
+
+Set `ViewportRenderOptions::outline` to an entity, retained mesh or retained
+primitive using `ViewportOutline`. Enable `include_descendants` for a whole
+entity subtree. All visible instances of the specified resource contribute to
+a single silhouette. Its stroke lies inside the visible surface. The outline
+uses display-linear RGB and a target-pixel width. It is independent of the
+selection tint, lighting and exposure. Omit the option on the next render to
+remove the outline. See [the rendering example](../examples/picking_and_selection.cpp).
+
 ## Displayed Content
 
 The renderer supports:

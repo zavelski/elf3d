@@ -245,8 +245,8 @@ class PanelApplication final : public Application {
 
     void prepare_input(ApplicationUpdateContext& context)
     {
-        // Only normalized host input is synthetic. Region registration, arbitration,
-        // camera navigation, rendering and completed-frame observation are production code.
+        // The panel requires both ImGui item hover and routed host input.
+        // Feed the same pointer to each before the UI frame starts.
         InputSnapshot input;
         input.window_focused = true;
         input.pointer_inside_window = true;
@@ -263,6 +263,10 @@ class PanelApplication final : public Application {
         runtime_.interaction.frame_delta_seconds = 1.0 / 60.0;
         runtime_.interaction.application_focused = true;
         runtime_.interaction.navigation_active = false;
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(input.pointer_position_window.x, input.pointer_position_window.y);
+        if (phase_ == Phase::press || phase_ == Phase::release)
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, phase_ == Phase::press);
         context.interaction_arbiter().begin_frame(input);
     }
 

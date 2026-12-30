@@ -203,7 +203,6 @@ perform_scene_replacement(const ViewerWorkflowContext& context,
     context.write_report = std::move(saved).value();
     context.scene.save_target = context.scene.source_path;
     context.scene.save_options = request.options;
-    remember_model_directory(context.preferences, context.scene.source_path);
     return std::nullopt;
 }
 

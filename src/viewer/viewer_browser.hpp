@@ -41,6 +41,8 @@ struct ViewerPreferencesState {
     VisualizationState visualization = default_visualization_state();
     std::filesystem::path storage_path;
     std::filesystem::path last_model_directory;
+    bool directory_write_pending = false;
+    std::optional<Error> directory_write_error;
     std::uint64_t write_revision = 0;
     std::uint64_t attempted_revision = 0;
     std::uint64_t saved_revision = 0;
@@ -50,6 +52,8 @@ struct ViewerPreferencesState {
     bool force_d24_depth_buffer = false;
     std::optional<PreferencesWriteRequest> requested_save;
     ViewerAppearance appearance;
+    ToolDisplays tool_displays;
+    WorkspaceSettings workspace;
     BrowserPresentationPreferences browser_presentation;
 };
 
@@ -131,10 +135,20 @@ void push_unique_directory(std::vector<std::filesystem::path>& directories,
 [[nodiscard]] std::optional<std::filesystem::path> environment_directory(const char* name);
 
 void load_viewer_preferences(ViewerPreferencesState& preferences);
+struct ViewerWindowState {
+    bool maximized = false;
+    // Older window files recorded only the maximized state.
+    std::optional<ViewerTheme> theme;
+};
+[[nodiscard]] ViewerWindowState restore_window_state(ViewerPreferencesState& preferences);
+[[nodiscard]] Result<void> store_window_state(const ViewerPreferencesState& preferences,
+                                              const ViewerWindowState& initial, bool maximized);
 void mark_viewer_preferences_changed(ViewerPreferencesState& preferences);
 [[nodiscard]] Result<void> request_viewer_preferences_save(ViewerPreferencesState& preferences,
                                                            std::string layout);
 [[nodiscard]] Result<void> request_viewer_preferences_reset(ViewerPreferencesState& preferences);
+[[nodiscard]] PreferencesWriteRequest
+directory_write_request(const ViewerPreferencesState& preferences);
 void remember_model_directory(ViewerPreferencesState& preferences,
                               const std::filesystem::path& model_path);
 void initialize_open_browser(FileBrowserState& browser, const ViewerPreferencesState& preferences,

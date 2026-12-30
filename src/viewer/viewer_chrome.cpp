@@ -1,6 +1,7 @@
 #include "viewer_chrome.hpp"
 #include "viewer_browser.hpp"
 #include "viewer_layout.hpp"
+#include "viewer_toolbar.h"
 
 #include "viewer_ui.hpp"
 #include "viewer_viewport.hpp"
@@ -17,7 +18,7 @@
 namespace elf3d::viewer {
 
 void command_menu_item(const char* label, const char* shortcut, const ViewerCommand& command,
-                       ViewerCommandDispatcher& commands, bool selected = false)
+                       ViewerCommandDispatcher& commands, bool selected)
 {
     const auto& capabilities = commands.capabilities();
     const bool enabled = viewer_command_enabled(command, capabilities);
@@ -41,22 +42,7 @@ void build_file_menu(ViewerCommandDispatcher& commands)
     ImGui::EndMenu();
 }
 
-void build_graphics_menu(ViewerPreferencesState& preferences,
-                         const ViewerGraphicsDiagnosticsState& diagnostics)
-{
-    if (!ImGui::BeginMenu("Graphics"))
-        return;
-    if (ImGui::MenuItem("Force D24 depth buffer", nullptr, &preferences.force_d24_depth_buffer))
-        mark_viewer_preferences_changed(preferences);
-    tooltip("Use Window > Save Settings, then restart Viewer. Clearing this setting restores "
-            "automatic selection unless ELF3D_FORCE_D24=1 is set.");
-    ImGui::TextDisabled("Active viewport depth  %s",
-                        diagnostics.viewport_uses_reversed_z ? "Reversed-Z / D32F" : "D24");
-    ImGui::EndMenu();
-}
-
-void build_window_menu(ViewerFrameContext& state, ViewerCommandDispatcher& commands,
-                       ViewerPreferencesState& preferences)
+void build_window_menu(ViewerFrameContext& state, ViewerCommandDispatcher& commands)
 {
     if (!ImGui::BeginMenu("Window")) {
         return;
@@ -64,16 +50,12 @@ void build_window_menu(ViewerFrameContext& state, ViewerCommandDispatcher& comma
     ImGui::MenuItem("3D View", nullptr, &state.shell.show_3d_view);
     ImGui::MenuItem("Scene Browser", nullptr, &state.shell.show_scene_hierarchy);
     ImGui::MenuItem("Model Information", nullptr, &state.shell.show_model_information);
-    ImGui::MenuItem("Rendering", nullptr, &state.shell.show_rendering_panel);
     ImGui::MenuItem("Properties", nullptr, &state.shell.show_selection_panel);
     ImGui::MenuItem("Measurement", nullptr, &state.shell.show_measurement_panel);
-    ImGui::MenuItem("Status Bar", nullptr, &state.shell.show_status_bar);
-    build_viewer_appearance_menu(preferences);
-    build_graphics_menu(preferences, state.diagnostics);
+    ImGui::Separator();
     if (ImGui::MenuItem("Reset Dock Layout")) {
         commands.emit(ResetViewerLayoutCommand{});
     }
-    ImGui::Separator();
     command_menu_item("Save Settings", nullptr, SaveViewerSettingsCommand{}, commands);
     tooltip("Save current appearance, graphics, visualization, browser options and workspace "
             "layout for "
@@ -82,26 +64,22 @@ void build_window_menu(ViewerFrameContext& state, ViewerCommandDispatcher& comma
     tooltip("Restore default appearance, graphics, visualization, browser options and workspace "
             "layout. "
             "Remove this Viewer's saved settings so future launches also start with defaults.");
-    if (preferences.requested_save)
-        ImGui::TextDisabled("Updating settings...");
-    else if (preferences.write_error)
-        ImGui::TextWrapped("Settings update failed: %s", preferences.write_error->message());
-    else if (preferences.saved_revision != 0)
-        ImGui::TextDisabled("Settings updated. Further changes require Save Settings.");
     ImGui::EndMenu();
 }
 
 void build_tools_menu(const ToolCoordinator& tools, ViewerCommandDispatcher& commands)
 {
     const auto active = tools.active_tool();
-    command_menu_item("Select", "Shift+S", ActivateViewerToolCommand{ViewerTool::selection},
+    command_menu_item("Navigation Mode", "N", ActivateViewerToolCommand{ViewerTool::navigation},
+                      commands, active == ViewerTool::navigation);
+    command_menu_item("Selection Mode", "Shift+S", ActivateViewerToolCommand{ViewerTool::selection},
                       commands, active == ViewerTool::selection);
-    command_menu_item("Measure Distance", "M",
+    command_menu_item("Measure Mode", "M",
                       ActivateViewerToolCommand{ViewerTool::distance_measurement}, commands,
                       active == ViewerTool::distance_measurement);
 }
 
-void build_camera_menu(ViewerFrameContext& state, elf3d::Viewport& viewport,
+void build_camera_menu(ViewerFrameContext& state, elf3d::Viewport& viewport, ViewerTool tool,
                        ViewerCommandDispatcher& commands)
 {
     if (!ImGui::BeginMenu("Camera")) {
@@ -112,11 +90,16 @@ void build_camera_menu(ViewerFrameContext& state, elf3d::Viewport& viewport,
     command_menu_item("Reset View", "Home", ResetViewCommand{}, commands);
     ImGui::Separator();
     const bool navigation_enabled = viewport.navigation_enabled();
+    if (ImGui::BeginMenu("Standard Views")) {
+        build_orientation_menu(state, tool, navigation_enabled);
+        ImGui::EndMenu();
+    }
     if (ImGui::MenuItem("Enable Navigation", nullptr, navigation_enabled)) {
+        state.shell.tuning_for(tool).enabled = !navigation_enabled;
         viewport.set_navigation_enabled(!navigation_enabled);
     }
     if (ImGui::MenuItem("Navigation Settings...")) {
-        state.shell.show_navigation_settings = true;
+        state.shell.request_navigation(tool);
     }
     ImGui::EndMenu();
 }
@@ -150,8 +133,7 @@ void build_selection_options_menu(ViewerFrameContext& state, elf3d::Viewport& vi
         }
     }
     if (ImGui::MenuItem("Selection Settings...")) {
-        state.shell.show_selection_panel = true;
-        state.shell.expand_selection_settings = true;
+        state.shell.toolbar_options.request(ToolbarItem::select);
     }
 }
 
@@ -163,6 +145,10 @@ void build_selection_menu(ViewerFrameContext& state, elf3d::Viewport& viewport,
     }
 
     build_selected_entity_menu(commands);
+    const auto hidden = tools.last_hidden(commands.capabilities().scene);
+    if (ImGui::MenuItem("Restore Last Hidden", nullptr, false,
+                        hidden.has_value() && !commands.capabilities().model_busy))
+        commands.emit(SetEntityVisibilityCommand{*hidden, true, EntityVisibilityScope::local});
     build_scene_visibility_menu(commands);
     build_selection_options_menu(state, viewport, tools);
     ImGui::EndMenu();
@@ -185,7 +171,7 @@ void build_measurement_menu(ViewerFrameContext& state, const ViewerCapabilitySna
     }
     ImGui::EndDisabled();
     if (ImGui::MenuItem("Measurement Settings...")) {
-        state.shell.show_measurement_panel = true;
+        state.shell.toolbar_options.request(ToolbarItem::measure);
     }
     ImGui::EndMenu();
 }
@@ -202,33 +188,44 @@ void build_help_menu(ViewerFrameContext& state)
     if (ImGui::MenuItem("Diagnostics"))
         state.shell.help_topic = ViewerHelpTopic::diagnostics;
     ImGui::Separator();
-    if (ImGui::MenuItem("About Elf3D")) {
+    if (ImGui::MenuItem(state.product.about_title.data())) {
         state.shell.show_about = true;
     }
     ImGui::EndMenu();
 }
 
-void build_render_view_menu(ViewerFrameContext& state, Viewport& viewport,
+void build_render_view_menu(ViewerFrameContext& state, Viewport& viewport, ViewerTool tool,
                             ViewerCommandDispatcher& commands)
 {
     if (!ImGui::BeginMenu("View")) {
         return;
     }
-    for (std::size_t index = 0; index < visualization_catalog.size(); ++index) {
-        const auto preset = static_cast<VisualizationPreset>(index);
+    for (const auto preset : state.rendering.visualization.menu_modes()) {
+        const auto index = static_cast<std::size_t>(preset);
         command_menu_item(visualization_catalog[index].name.data(), nullptr,
                           SetVisualizationPresetCommand{preset}, commands,
                           state.rendering.visualization.active == preset);
     }
     if (ImGui::MenuItem("Rendering Settings...")) {
-        state.shell.show_rendering_panel = true;
-        state.shell.focus_rendering_panel = true;
+        const auto slot = visualization_slot(state.rendering.visualization.active);
+        state.shell.toolbar_options.request(
+            static_cast<ToolbarItem>(static_cast<int>(ToolbarItem::pbr) + static_cast<int>(slot)));
     }
     command_menu_item("Backface Culling", nullptr,
                       SetBackfaceCullingCommand{!state.rendering.backface_culling_enabled},
                       commands, state.rendering.backface_culling_enabled);
-    build_camera_menu(state, viewport, commands);
+    build_camera_menu(state, viewport, tool, commands);
     ImGui::EndMenu();
+}
+
+void tools_preferences(ViewerFrameContext& state, ViewerPreferencesState& preferences)
+{
+    ImGui::Separator();
+    build_viewer_appearance_menu(preferences);
+    if (ImGui::MenuItem("Customize..."))
+        state.shell.show_customize = true;
+    if (ImGui::MenuItem("Options..."))
+        state.shell.show_options = true;
 }
 
 void build_main_menu(const ToolbarBuildContext& build)
@@ -245,13 +242,14 @@ void build_main_menu(const ToolbarBuildContext& build)
     state.shell.main_menu_height = ImGui::GetWindowSize().y;
     build_file_menu(commands);
     build_selection_menu(state, engine_viewport, tools, commands);
-    build_render_view_menu(state, engine_viewport, commands);
+    build_render_view_menu(state, engine_viewport, tools.active_tool(), commands);
     if (ImGui::BeginMenu("Tools")) {
         build_tools_menu(tools, commands);
         build_measurement_menu(state, capabilities, commands);
+        tools_preferences(state, build.preferences);
         ImGui::EndMenu();
     }
-    build_window_menu(state, commands, build.preferences);
+    build_window_menu(state, commands);
     build_help_menu(state);
     ImGui::EndMainMenuBar();
 }
@@ -261,6 +259,217 @@ void tooltip(const char* text)
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("%s", text);
     }
+}
+
+bool toolbar_hint_due()
+{
+    return !ImGui::IsAnyMouseDown() && !ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+           ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_NoSharedDelay |
+                                ImGuiHoveredFlags_AllowWhenDisabled);
+}
+
+namespace {
+void draw_options_corner()
+{
+    if (!ImGui::IsAnyMouseDown()) {
+        const auto corner = ImGui::GetItemRectMax();
+        const float side = ImGui::GetFontSize() * .28F;
+        ImGui::GetWindowDrawList()->AddTriangleFilled(
+            {corner.x - side - 2, corner.y - 2}, {corner.x - 2, corner.y - side - 2},
+            {corner.x - 2, corner.y - 2}, ImGui::GetColorU32(ImGuiCol_Text));
+    }
+}
+
+// A short diagonal crossing should not replace the controls underneath the pointer.
+// Use the actual popup bounds, including the horizontal shift near the right edge.
+bool crossing_toward_options(ToolbarOptionsState& state, ToolbarItem hovered,
+                             const ImGuiWindow* popup)
+{
+    const auto& io = ImGui::GetIO();
+    if (!popup || io.MouseDelta.y < 0)
+        return false;
+    const double now = ImGui::GetTime();
+    if (state.pending == hovered)
+        return now < state.pending_until;
+    // Allow small vertical jitter while travelling along the row.
+    if (io.MouseDelta.y <= ImAbs(io.MouseDelta.x) * .1F ||
+        !ImGui::IsMousePosValid(&io.MousePosPrev))
+        return false;
+    const float distance = popup->Pos.y - io.MousePos.y;
+    const float x = io.MousePos.x + io.MouseDelta.x * distance / io.MouseDelta.y;
+    if (distance < 0 || x < popup->Pos.x - 6 || x > popup->Pos.x + popup->Size.x + 6)
+        return false;
+    state.pending = hovered;
+    state.pending_until = now + .18;
+    return true;
+}
+} // namespace
+
+bool toolbar_options_corner_clicked()
+{
+    if (!ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+        return false;
+    const auto min = ImGui::GetItemRectMin();
+    const auto max = ImGui::GetItemRectMax();
+    const float extent = std::min(ImGui::GetFontSize() * .62F, (max.y - min.y) * .46F);
+    const auto down = ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Left];
+    return down.x >= max.x - extent && down.y >= max.y - extent && down.x < max.x && down.y < max.y;
+}
+
+bool options_menu_item(const char* label, bool selected)
+{
+    ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
+    const bool action =
+        ImGui::MenuItem(label, nullptr, selected) && !toolbar_options_corner_clicked();
+    ImGui::PopItemFlag();
+    if (action)
+        ImGui::CloseCurrentPopup();
+    return action;
+}
+
+void ToolbarOptionsRow::offer(ToolbarItem item)
+{
+    const float x = ImGui::GetItemRectMin().x;
+    if (item == state.requested)
+        requested_x = x;
+    if (item == state.current) {
+        current_visible = true;
+        state.owner_x = x;
+    }
+    // A disabled primary action (e.g. Run with an empty plan) can still have options.
+    if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled |
+                              ImGuiHoveredFlags_AllowWhenBlockedByPopup))
+        return;
+    hovered = item;
+    hovered_x = x;
+    corner_click =
+        toolbar_options_corner_clicked() && !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left);
+    if (!state.pinned || state.current == item)
+        draw_options_corner();
+}
+
+namespace {
+ImGuiID options_id(ToolbarItem item)
+{
+    return ImGui::GetID(static_cast<int>(item));
+}
+
+bool switch_by_pointer(ToolbarOptionsRow& row, bool open, bool browsing)
+{
+    auto& state = row.state;
+    const bool ready = row.hovered != ToolbarItem::none &&
+                       (!open || row.hovered != state.current) && !ImGui::IsAnyMouseDown() &&
+                       !ImGui::IsAnyItemActive();
+    if (!ready) {
+        state.pending = ToolbarItem::none;
+        return false;
+    }
+    if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) || row.corner_click)
+        return true;
+    if (!browsing)
+        return false;
+    return !crossing_toward_options(state, row.hovered,
+                                    ImGui::GetCurrentContext()->OpenPopupStack[0].Window);
+}
+
+bool choose_options(ToolbarOptionsRow& row, bool open, bool browsing)
+{
+    auto& state = row.state;
+    if (state.requested != ToolbarItem::none) {
+        const auto next = state.requested;
+        const bool navigation = state.request_navigation;
+        state = {};
+        state.current = next;
+        state.external = true;
+        state.select_navigation = navigation;
+        state.select_first = !navigation;
+        state.owner_x = row.requested_x > 0 ? row.requested_x : ImGui::GetWindowPos().x;
+    } else if (switch_by_pointer(row, open, browsing)) {
+        state = {};
+        state.current = row.hovered;
+        state.owner_x = row.hovered_x;
+    } else {
+        return false;
+    }
+    ImGui::OpenPopup(options_id(state.current));
+    return true;
+}
+
+bool keep_stage_draft(ImGuiID id, bool open)
+{
+    // Keep an edited stage until Apply or Cancel even after an outside click.
+    if (open)
+        return true;
+    if (!ImGui::GetCurrentContext()->OpenPopupStack.empty())
+        return false;
+    ImGui::OpenPopup(id);
+    return true;
+}
+bool keep_options(ToolbarOptionsRow& row)
+{
+    auto& state = row.state;
+    const auto& popups = ImGui::GetCurrentContext()->OpenPopupStack;
+    const auto id = options_id(state.current);
+    const bool open = ImGui::IsPopupOpen(id, 0);
+    if (state.pinned)
+        return keep_stage_draft(id, open);
+    const bool browsing = open && popups.Size == 1;
+    if (!popups.empty() && !browsing)
+        return open;
+    if (choose_options(row, open, browsing))
+        return true;
+    if (open && (row.current_visible || state.external))
+        return true;
+    if (open)
+        ImGui::ClosePopupToLevel(0, true);
+    state = {};
+    return false;
+}
+} // namespace
+
+bool ToolbarOptionsRow::begin()
+{
+    if (!keep_options(*this))
+        return false;
+    const auto id = options_id(state.current);
+
+    const auto* viewport = ImGui::GetWindowViewport();
+    const auto top = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
+    const float em = ImGui::GetFontSize();
+    const float width = std::max(1.F, std::min(viewport->WorkSize.x - em, 26 * em));
+    const float left = viewport->WorkPos.x;
+    const float right_edge = left + viewport->WorkSize.x;
+    const float x = std::clamp(state.owner_x, left, std::max(left, right_edge - width));
+    const float height = std::max(1.F, viewport->WorkPos.y + viewport->WorkSize.y - top - 4);
+    ImGui::SetNextWindowPos({x, top});
+    ImGui::SetNextWindowSizeConstraints({width, 0}, {width, height});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * .65F, em * .5F});
+    constexpr auto flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar |
+                           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove;
+    const bool visible = ImGui::BeginPopupEx(id, flags);
+    ImGui::PopStyleVar();
+    return visible;
+}
+
+// Nested menus keep their own popup stack and native placement.
+bool begin_toolbar_options(const char* name)
+{
+    const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    if (hovered)
+        draw_options_corner();
+    if (hovered &&
+        (ImGui::IsMouseReleased(ImGuiMouseButton_Right) || toolbar_options_corner_clicked()))
+        ImGui::OpenPopup(name);
+    if (!ImGui::IsPopupOpen(name))
+        return false;
+    const auto work = ImGui::GetWindowViewport()->WorkSize;
+    const float em = ImGui::GetFontSize();
+    const float width = std::max(1.F, std::min(work.x - em, 26 * em));
+    ImGui::SetNextWindowSizeConstraints({width, 0}, {width, work.y * .90F});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * .65F, em * .5F});
+    const bool open = ImGui::BeginPopup(name);
+    ImGui::PopStyleVar();
+    return open;
 }
 
 struct DockLayoutNodes {
@@ -283,12 +492,10 @@ initialize_default_dock_layout(ImGuiID dockspace_id, ImVec2 dockspace_size, floa
         ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.32F, nullptr, &right);
 
     ImGui::DockBuilderDockWindow("3D View", center);
-    ImGui::DockBuilderDockWindow("Model Information", center);
+    ImGui::DockBuilderDockWindow("Model Information", right_bottom);
     ImGui::DockBuilderDockWindow("Scene Browser", right);
     ImGui::DockBuilderDockWindow("Properties", right_bottom);
-    ImGui::DockBuilderDockWindow("Rendering", right_bottom);
     ImGui::DockBuilderDockWindow("Measurement", right_bottom);
-    ImGui::DockBuilderDockWindow("Navigation Settings", right_bottom);
     ImGui::DockBuilderFinish(dockspace_id);
     return DockLayoutNodes{center, right, right_bottom};
 }
@@ -317,6 +524,7 @@ struct CompactTabCloseContext {
     ImDrawList* draw_list = nullptr;
     float button_size = 0.0F;
     ImVec2 frame_padding;
+    bool dark = false;
 };
 
 void draw_compact_tab_close_button(const CompactTabCloseContext& context, const ImGuiTabItem& tab)
@@ -339,7 +547,9 @@ void draw_compact_tab_close_button(const CompactTabCloseContext& context, const 
         tab_rect.Min.y + context.frame_padding.y};
     const ImRect button_rect{
         button_pos, ImVec2{button_pos.x + context.button_size, button_pos.y + context.button_size}};
-    const ImU32 background = ImGui::GetColorU32(ImGuiCol_TabActive);
+    const bool focused = (context.tab_bar->Flags & ImGuiTabBarFlags_IsFocused) != 0;
+    const ImU32 background = ImGui::GetColorU32(
+        context.dark && !focused ? ImGuiCol_TabDimmedSelected : ImGuiCol_TabSelected);
     context.draw_list->AddRectFilled(button_rect.Min, button_rect.Max, background);
 
     const ImVec2 raw_center = button_rect.GetCenter();
@@ -353,13 +563,13 @@ void draw_compact_tab_close_button(const CompactTabCloseContext& context, const 
                                ImVec2{center.x - extent, center.y + extent}, color, thickness);
 }
 
-void draw_compact_tab_close_buttons(ImGuiDockNode* node)
+void draw_compact_tab_close_buttons(ImGuiDockNode* node, bool dark)
 {
     if (node == nullptr) {
         return;
     }
-    draw_compact_tab_close_buttons(node->ChildNodes[0]);
-    draw_compact_tab_close_buttons(node->ChildNodes[1]);
+    draw_compact_tab_close_buttons(node->ChildNodes[0], dark);
+    draw_compact_tab_close_buttons(node->ChildNodes[1], dark);
 
     ImGuiTabBar* tab_bar = node->TabBar;
     if (tab_bar == nullptr || node->HostWindow == nullptr) {
@@ -367,7 +577,7 @@ void draw_compact_tab_close_buttons(ImGuiDockNode* node)
     }
 
     const CompactTabCloseContext context{tab_bar, node->HostWindow->DrawList, ImGui::GetFontSize(),
-                                         tab_bar->FramePadding};
+                                         tab_bar->FramePadding, dark};
     for (int index = 0; index < tab_bar->Tabs.Size; ++index) {
         draw_compact_tab_close_button(context, tab_bar->Tabs[index]);
     }
@@ -411,8 +621,16 @@ ImGuiID build_main_dockspace(ViewerFrameContext& state)
     }
     {
         const ScopedFont panel_title_font{state.presentation.panel_title_font};
+        const bool dark =
+            state.presentation.applied_appearance.value_or(ViewerAppearance{}).theme ==
+            ViewerTheme::dark;
+        if (dark)
+            ImGui::PushStyleColor(ImGuiCol_TitleBgActive,
+                                  ImGui::GetStyleColorVec4(ImGuiCol_TitleBg));
         ImGui::DockSpace(dockspace_id, ImVec2{0.0F, 0.0F}, ImGuiDockNodeFlags_None);
-        draw_compact_tab_close_buttons(ImGui::DockBuilderGetNode(dockspace_id));
+        draw_compact_tab_close_buttons(ImGui::DockBuilderGetNode(dockspace_id), dark);
+        if (dark)
+            ImGui::PopStyleColor();
     }
     ImGui::End();
     ImGui::PopStyleVar();

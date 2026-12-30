@@ -49,6 +49,7 @@ RetainedViewportFrameKey viewport_frame_key(const ViewerFrameContext& state,
     const DistanceMeasurementSnapshot measurement = tools.measurement().snapshot(
         *scene.scene, viewport, tools.active_tool() == ViewerTool::distance_measurement);
     RetainedViewportFrameKey key;
+    key.outline = state.interaction.hover.outline;
     key.scene = scene.scene->id();
     key.camera = scene.camera;
     key.target_extent = state.rendering.render_target_dimensions;
@@ -65,6 +66,7 @@ RetainedViewportFrameKey viewport_frame_key(const ViewerFrameContext& state,
     key.second_measurement_point = measurement.second_point;
     key.preview_measurement_point = measurement.preview_point;
     key.measurement_settings = tools.measurement().settings();
+    key.pin_revision = tools.measurement().pin_revision();
     return key;
 }
 

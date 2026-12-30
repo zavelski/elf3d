@@ -122,7 +122,6 @@ Result<void> select_authored_users(const SelectionActionContext& context, MeshId
         request_browser_reveal(context.frame.hierarchy.browser, users.front(),
                                context.scene.scene->id(), true);
     }
-    context.frame.shell.show_selection_panel = true;
     return {};
 }
 
@@ -138,7 +137,7 @@ void draw_selection_action_menu(const SelectionActionContext& context)
     action(context, "Isolate Selected", IsolateSelectionCommand{}, true);
     action(context, "Clear Isolation", ExitIsolationCommand{}, true);
     ImGui::Separator();
-    action(context, "Measure Distance", ActivateViewerToolCommand{ViewerTool::distance_measurement},
+    action(context, "Measure Mode", ActivateViewerToolCommand{ViewerTool::distance_measurement},
            true);
     relationship_actions(context);
     ImGui::Separator();

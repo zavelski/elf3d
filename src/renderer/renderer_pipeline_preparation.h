@@ -3,9 +3,11 @@
 #include "renderer_scene_preparation.h"
 #include <algorithm>
 #include <array>
+#include <graphics/draw_commands.h>
 #include <graphics/pipeline_preparation.h>
 
 namespace elf3d::renderer {
+struct RenderRequest;
 inline constexpr std::array surface_pipeline_kinds{
     ShaderPipelineKind::core,          ShaderPipelineKind::extended,
     ShaderPipelineKind::inspection,    ShaderPipelineKind::inspection_edges,
@@ -18,19 +20,21 @@ inline constexpr std::array surface_pipeline_kinds{
         std::find(surface_pipeline_kinds.begin(), surface_pipeline_kinds.end(), kind) -
         surface_pipeline_kinds.begin());
 }
+[[nodiscard]] std::size_t surface_pipeline_slot(const RenderRequest& request,
+                                                ShaderPipelineKind kind,
+                                                graphics::IndexedBatch& batch) noexcept;
 struct PipelineResources {
     std::array<std::unique_ptr<graphics::GraphicsPipeline>, surface_pipeline_kinds.size()> ready;
     std::unique_ptr<graphics::GraphicsPipelinePreparation> pending;
-    ShaderPipelineKind active = ShaderPipelineKind::core;
+    std::size_t active_slot = 0;
     bool failed = false;
     GraphicsPreparationFailure attempt;
-    [[nodiscard]] Result<SceneResourceWork> advance(graphics::Device& device,
-                                                    ShaderPipelineKind kind,
+    [[nodiscard]] Result<SceneResourceWork> advance(graphics::Device& device, std::size_t slot,
                                                     const GraphicsPreparationBudget& budget);
     [[nodiscard]] Result<SceneResourceWork>
     advance_auxiliary(graphics::Device& device, const GraphicsPreparationBudget& budget);
     [[nodiscard]] bool complete() const noexcept;
-    [[nodiscard]] ShaderPipelineKind next_kind() const noexcept;
+    [[nodiscard]] std::size_t next_slot() const noexcept;
     [[nodiscard]] Result<SceneResourceWork>
     advance_pending(const GraphicsPreparationBudget& budget);
     [[nodiscard]] Result<void> accept_pending();

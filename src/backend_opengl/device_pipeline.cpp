@@ -186,7 +186,7 @@ class OpenGLGraphicsPipeline final : public graphics::GraphicsPipeline {
 {
     return locations.texture_texcoord_sets >= 0 && locations.texture_offsets >= 0 &&
            locations.texture_scales >= 0 && locations.texture_rotations >= 0 &&
-           locations.alpha_mode >= 0 && locations.alpha_cutoff >= 0 && locations.unlit >= 0;
+           locations.unlit >= 0;
 }
 
 [[nodiscard]] bool clipping_locations_valid(const UniformLocations& locations) noexcept
@@ -199,13 +199,18 @@ class OpenGLGraphicsPipeline final : public graphics::GraphicsPipeline {
            locations.clipping_box_maximums >= 0;
 }
 
+[[nodiscard]] bool pbr_uniforms_valid(const UniformLocations& locations) noexcept
+{
+    return transform_locations_valid(locations) && lighting_locations_valid(locations) &&
+           surface_locations_valid(locations) && texture_unit_locations_valid(locations) &&
+           texture_parameter_locations_valid(locations);
+}
 } // namespace
 
 bool UniformLocations::valid(bool opaque_extensions) const noexcept
 {
-    return transform_locations_valid(*this) && lighting_locations_valid(*this) &&
-           surface_locations_valid(*this) && texture_unit_locations_valid(*this) &&
-           texture_parameter_locations_valid(*this) && clipping_locations_valid(*this) &&
+    return pbr_uniforms_valid(*this) && alpha_mode >= 0 && alpha_cutoff >= 0 &&
+           clipping_locations_valid(*this) &&
            (opaque_extensions ? opaque_extension_locations_valid(*this)
                               : optical_locations_valid(*this));
 }

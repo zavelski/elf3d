@@ -18,8 +18,7 @@ VisualizationSettings default_visualization_settings(VisualizationPreset preset)
         settings.display = {0, ToneMappingMode::none};
     }
     settings.style.wireframe.density_fading = preset == VisualizationPreset::solid_wireframe;
-    settings.style.wireframe.enabled =
-        preset == VisualizationPreset::solid_wireframe || preset == VisualizationPreset::wireframe;
+    settings.style.wireframe.enabled = is_wireframe(preset);
     return settings;
 }
 RenderStyleOptions effective_visualization_style(const VisualizationSettings& settings,

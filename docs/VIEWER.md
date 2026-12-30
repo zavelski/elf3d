@@ -32,26 +32,29 @@ installed EmEditor, Notepad, or Notepad++. Missing editors are shown disabled.
 | --- | --- |
 | **3D View** | View the scene and navigate with the mouse or keyboard |
 | **Scene Browser** | Authored objects, mesh resources, selection, and visibility |
-| **Model Information** | Scene statistics and load diagnostics |
-| **Properties** | Selected object/resource details and highlight settings |
-| **Rendering** | Background, studio lighting, display transform, and camera evidence |
-| **Measurement** | Distance tool, units, and overlay style |
-| **Navigation Settings** | Navigation sensitivity and camera state |
-| **Status Bar** | Active tool, viewport, and frame information |
+| **Model Information** | Mesh, primitive, triangle and vertex counts, with expandable details |
+| **Properties** | Selected object or resource details |
+| **Measurement** | Distance results, axis differences and pins |
+| **Status Bar** | Current mode, selection and viewport information |
 
-Use **Window** to show or hide panels. **Window > Reset Dock Layout** restores
-Scene Browser above the other inspector tabs in the right column and preserves
-its current width. The 3D viewport tab displays the loaded model filename,
-including its extension, and uses **3D View** when the scene is empty.
+Scene Browser and Model Information share the right column by default.
+Use **Window** to open Properties or Measurement. **Window > Reset Dock
+Layout** restores the panel arrangement. The 3D tab shows the loaded
+filename, including its extension, or **3D View** when the scene is empty.
 
-Settings and docking are session-local until **Window > Save Settings** is used.
-That command saves the current appearance, browser options, independent preset
-settings and versioned `.layout` file. **Reset Settings**, beside it, restores
-application defaults and the default dock arrangement and removes only this
-product's saved settings. It does not modify the model or another application's
-profile. **Reset Dock Layout** changes only the panel arrangement.
+**Tools > Theme** switches between Dark (the default) and Light. Viewer
+automatically remembers the theme, maximized window state and last folder
+used to open a model successfully. In **Tools > Customize...**, use
+**Interface** for scale, fonts and the status bar. Use **Toolbars** to
+show or hide the File, Camera, Interaction Modes and Visualization groups.
 
-**Window > Graphics** shows the active viewport depth mode. Viewer uses
+**Window > Save Settings** stores your interface choices, browser options,
+preset variants, camera controls, widgets and versioned `.layout` file.
+**Window > Reset Settings** restores the defaults and dock arrangement
+for this product. Reset keeps the last successful Open folder. These
+commands leave model data untouched.
+
+**Tools > Options... > Graphics** shows the active viewport depth mode. Viewer uses
 reversed-Z with a 32-bit floating-point depth buffer when supported and
 selects D24 otherwise. To force D24, enable **Force D24 depth buffer**, choose
 **Window > Save Settings**, and restart Viewer. Clear the checkbox and save to
@@ -59,22 +62,26 @@ restore automatic selection at the next launch.
 
 ## Rendering Controls
 
-The main toolbar has one icon per visualization preset; View offers the same
-commands. The active icon is highlighted. Detailed controls are in **Rendering**,
-so no extra control row occupies the scene canvas. The narrow toolbar keeps
-commands available through its overflow and the menus.
+The toolbar gives eight presets five positions. Click a gray icon to use
+the preset it shows. Click the active colored icon again to switch between
+the two presets in a pair. Switch away and back to recall the last variant.
+The **View** menu also offers direct access to presets.
 
-| Preset | Inspection purpose |
+Right-click a preset or click its lower-right arrow to edit it. You can
+choose a variant in an inactive group without activating it. Move along
+the toolbar to inspect other options. A drag on a control keeps the camera
+still. **View > Rendering Settings...** opens the active preset's options.
+On narrow windows, use the toolbar overflow menu.
+
+| Position | Inspection purpose |
 | --- | --- |
-| PBR | Authored glTF materials, calibrated lighting and optical appearance |
-| Textured | Base color, textures and vertex colors under simple studio light |
-| Unlit | Base-color content without illumination |
-| Solid | Opaque matte shape, with selectable color source and normal style |
-| Solid + Wireframe | Opaque fill with antialiased triangle edges |
-| Wireframe | Triangle edges with foreground surfaces occluding rear edges |
-| Normals | World- or view-space geometry normals encoded as RGB |
-| Face Orientation | Blue front faces and coral back faces; effectively two-sided |
-| UV Checker | Procedural UV0, UV1 or base-color-mapping checker; missing-UV indication |
+| PBR | Authored glTF materials, lighting and optical appearance |
+| Textured / Unlit | Base color, textures and vertex colors with simple lighting or without illumination |
+| Wireframe / Solid | Triangle edges over an optional opaque fill, or a matte surface with color and normal controls |
+| Normals / Face Orientation | World or view normals as RGB, or blue front faces and coral back faces |
+| UV Checker | UV0, UV1 or base-color mapping with a missing-UV indication |
+
+Wireframe starts with **Solid fill** enabled. Clear it to inspect just the edges.
 
 Each preset has independent options and **Reset This Preset**. Edge width is
 specified in logical UI pixels; optional density fading reduces clutter on dense
@@ -83,13 +90,13 @@ an additional pass; it does not enable through-selection. PBR and Textured also
 support optional triangle edges. Geometry diagnostics remain opaque and do not
 rewrite materials. Picking remains geometric rather than texture-alpha-aware.
 
-The viewport background defaults to white and stays white independently of
-exposure and tone mapping. Explicit background colors are preserved per preset.
-PBR is the startup preset, VSync is on and render scale is 100%; 50% and 25% are
-also available. Idle 3D content reuses its last resolved texture while the UI and
-window continue processing events. **Model Information** shows resource counters.
+The default background follows the theme. Each preset can have its own
+background color, independent of exposure and tone mapping. PBR is the
+startup preset. VSync starts on and render scale starts at 100%. Change
+them in **Tools > Options... > Graphics**. The other scales are 50% and 25%.
+An idle view reuses the last resolved texture while the UI processes events.
 
-In PBR, choose **Rendering → Lighting → Environment**. **Design Interior** is
+Right-click **PBR** and open **Lighting > Environment**. **Design Interior** is
 the default and gives near-neutral daylight with rounded highlights. **Gothic
 Palace** gives colorful reflections from stained glass and candlelight.
 **Studio** gives calibrated reference lighting with softbox highlights.
@@ -121,7 +128,7 @@ exposure and an intensity multiplier of 1.
 comparison without changing the environment or exposure. **Reset Lighting**
 restores the default. **Save Settings** remembers an explicit zero too.
 
-**Camera Evidence** displays and copies the camera local matrix, perspective
+Under **Help > Diagnostics**, **Camera Evidence** displays and copies the camera local matrix, perspective
 field of view and depth range, viewport extent, and all current lighting,
 environment, and display-transform settings for repeatable comparisons.
 
@@ -145,7 +152,7 @@ Keep the pointer over **3D View**. Movement keys work without a mouse button.
 | `W` / `S` | Move forward or backward along the viewing direction |
 | `A` / `D` | Move left or right relative to the camera |
 | `Q` / `E` | Move down or up along global Y |
-| Plain surface click in Select mode | Set a navigation anchor |
+| Plain surface click in Navigation or Selection Mode | Set a navigation anchor |
 | `F` | Fit visible content |
 | `Home` | Reset the camera |
 
@@ -155,12 +162,33 @@ Releasing the key stops movement. The turn continues in place until the drag
 ends. The next plain left drag uses the usual orbit center.
 
 During a drag the pointer is captured, so movement can continue beyond the edge
-of the 3D panel. Open **Camera > Navigation Settings...** to change orbit, pan,
-zoom, and vertical-orbit behavior.
+of the 3D panel. Use **View > Camera > Navigation Settings...** or right-click
+the mode button and open **Navigation Settings**. By default, Selection
+and Measure share the navigation controls. Clear **Use Navigation Mode
+settings** in either mode to tune its orbit, pan, zoom and vertical direction
+independently.
+
+### Corner widgets
+
+Viewer starts in **Navigation Mode** (`N`), with an averaged FPS counter in
+the lower right and no object hover outlines. **Selection Mode** starts
+with a view cube in the upper right. **Measure Mode** starts with XYZ axes
+there. The FPS reading updates at most three times per second.
+
+Right-click any widget or a small mark in a free corner to choose the cube,
+axes, FPS or Off. You can also edit all four corners on the mode button's
+**Widgets** tab. **Show orbit center** displays a marker during an orbit.
+It starts hidden. Use **Window > Save Settings** to keep your choices.
+
+Click a face, edge or corner of the cube for one of 26 directions, or click
+an axis endpoint for its principal view. Drag to orbit, hold `Alt` to snap
+or press `Escape` to cancel. A turn preserves the camera distance and the
+orbit center's position in the image. **View > Camera > Standard Views**
+also offers six principal directions and an isometric view.
 
 ## Selection and Visibility
 
-Activate selection with `Shift+S`, **Tools > Select**, or the Select toolbar button.
+Use `Shift+S`, **Tools > Selection Mode** or the Selection Mode toolbar button.
 
 | Input or command | Action |
 | --- | --- |
@@ -170,8 +198,9 @@ Activate selection with `Shift+S`, **Tools > Select**, or the Select toolbar but
 | `Ctrl` + browser row click | Toggle membership |
 | `Shift` + browser row click | Select a range in the current visible list |
 | **Select All** / **Clear Selection** | Select the current hierarchy / clear selection |
-| `Escape` | Clear selection |
+| `Escape` | Cancel a gesture or clear selection when idle |
 | `Shift` + left click | Hide visible geometry |
+| **Restore Last Hidden** | Restore the last object hidden by Shift-click |
 | **Hide Selected** | Hide all selected entities |
 | **Show Selected** | Show selected entities and required ancestors |
 | **Show All** | Restore scene visibility and exit isolation |
@@ -185,7 +214,16 @@ The viewer retains its existing default import policy, so this tab covers the
 supported resources retained by that policy. A Scene without a Document keeps
 its runtime tree and explains why resource data is unavailable.
 
-Search keeps matching ancestors. The Type and Visibility filters precede Search
+In Selection Mode, hover over a surface to outline the visible object. A solid
+underline marks the matching row in Scene Browser. A dashed underline marks
+its nearest visible ancestor. Hover keeps the current selection, filters,
+expansion and scroll position. Point at a name to preview the corresponding
+geometry. Groups, meshes and primitives show all matching visible instances
+after a 200 ms pause. The eye and expansion controls act independently.
+
+Use `Enter` and `Shift+Enter` to step through direct search matches.
+**Restore filters** returns to the previous filters and scroll position
+after Reveal. Search keeps matching ancestors. The Type and Visibility filters precede Search
 in one row. Expand/Collapse and compact Hide/Show/Show All actions follow. Empty
 scenes show a short empty state instead of a blank resource table. Meshes offers
 Mesh Tree and a sortable Primitive List with material filtering. Shift selection
@@ -210,16 +248,22 @@ Selection and view hiding do not remove geometry from **Save As** output.
 
 ## Measurement
 
-Activate the distance tool with `M`, **Tools > Measure Distance**, or the
-Measurement panel.
+Use `M`, **Tools > Measure Mode** or the Measure Mode toolbar button.
+Open **Window > Measurement** to inspect and pin results.
 
 1. Click the first visible surface.
 2. Move the pointer to preview the result.
 3. Click the second visible surface.
 
+Drag either endpoint of a completed measurement. Press `Escape` or release
+away from a surface to restore its previous position. **Pin measurement**
+keeps up to eight distances in this scene. The panel shows signed axis
+differences and a copy action. Pins are temporary and stay out of model files.
+
 Use `Escape` to cancel an incomplete measurement and `Delete` to clear the
-measurement. The panel provides automatic metric, meter, centimeter,
-millimeter, foot, and inch display modes plus overlay style controls.
+working distance. Right-click **Measure Mode** and open **Measurement**
+to choose automatic metric, meter, centimeter, millimeter, foot or inch
+display and adjust the overlay style.
 
 ## Menus
 
@@ -227,29 +271,23 @@ millimeter, foot, and inch display modes plus overlay style controls.
   `Ctrl+Shift+S` open Save As, including after a previous save. Existing targets
   require an explicit Replace confirmation. Hidden/selected subsets do not limit
   the saved canonical Document.
-- **View**: nine visualization presets, Rendering Settings and camera controls.
-- **Window**: panels, status bar, layout reset, theme, UI scale and fonts.
-- **Tools**: Select, Measure Distance and measurement actions/settings.
-- **Selection**: select all, clear, hide, show, isolate, show all, settings.
-- **Help**: About Elf3D.
+- **View** offers visualization presets, Rendering Settings and camera controls.
+- **Window** shows panels, resets docking and saves or resets settings.
+- **Tools** switches modes and opens measurement, theme, interface and graphics settings.
+- **Selection** controls selection, visibility and isolation.
+- **Help** includes shortcuts, model limitations, diagnostics and About Elf3D Viewer.
 
 Keyboard shortcuts are suspended while a modal dialog or text editor has input
 focus.
 
 **Open** presents the local glTF asset browser with favorites, locations,
 storage, recent folders, path and search controls, and an explicit selected-file
-area. **About Elf3D** shows the viewer version, supported model and graphics
-formats, platform, license, and expandable build details.
-The last folder of a successfully opened or saved model is remembered in the
-current session and included when **Save Settings** is used.
+area. Opening a model successfully changes the folder used next time.
+Canceling the dialog or a failed load keeps the previous folder.
+**About Elf3D Viewer** shows the version, supported model and graphics
+formats, platform, license and expandable build details.
 
-Window > Theme switches between Light and Dark. UI Scale adjusts interface
-spacing and fonts together; Fonts > Text Size adjusts text independently. These
-settings affect the current session without resetting your docking layout or
-changing the model. Use **Save Settings** to retain them for the next launch. Light and 100% are the defaults. Repeated scale changes derive from the
-original style, rather than accumulating rounding changes.
-
-Backface Culling is a per-Viewport view override, available through the View
-menu and Rendering panel. It defaults to respecting authored material sidedness.
+**View > Backface Culling** is a per-viewport override. By default Viewer
+respects authored material sidedness.
 Disabling it displays and picks both faces, including navigation focus depth,
 without editing materials or changing Save As output.

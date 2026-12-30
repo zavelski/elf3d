@@ -24,6 +24,14 @@ namespace {
     return x * x + y * y;
 }
 
+[[nodiscard]] bool accepts_primary_click(const ToolUpdateInput& context, ViewerTool tool) noexcept
+{
+    if (!context.input.hovered || context.navigation_captured)
+        return false;
+    return tool != ViewerTool::navigation ||
+           !(context.modifiers.control || context.modifiers.shift);
+}
+
 [[nodiscard]] bool requests_direct_selection(const ToolUpdateInput& context,
                                              ViewerTool active_tool) noexcept
 {
@@ -36,7 +44,7 @@ Result<void> SelectionTool::set_settings(const SelectionToolSettings& settings) 
 {
     if (!valid_selection_settings(settings)) {
         return Error{ErrorCode::invalid_argument,
-                     "Selection Tool settings require finite color, non-negative click threshold, "
+                     "Selection Mode settings require finite color, non-negative click threshold, "
                      "and highlight strength in [0, 1]"};
     }
     settings_ = settings;
@@ -76,6 +84,11 @@ ViewerTool ToolCoordinator::active_tool() const noexcept
 
 void ToolCoordinator::activate(ViewerTool tool) noexcept
 {
+    if (active_tool_ != tool) {
+        measurement_.end_move(false);
+        measurement_.clear_preview();
+        cancel_click();
+    }
     active_tool_ = tool;
 }
 
@@ -87,9 +100,29 @@ void ToolCoordinator::cancel() noexcept
 
 void ToolCoordinator::clear_scene(SceneId scene) noexcept
 {
+    if (hidden_scene_ == scene)
+        last_hidden_.reset();
     selection_.clear_scene(scene);
     measurement_.clear_scene(scene);
     primary_press_position_.reset();
+}
+
+std::optional<EntityId> ToolCoordinator::last_hidden(SceneId scene) const noexcept
+{
+    return hidden_scene_ == scene ? last_hidden_ : std::nullopt;
+}
+
+void ToolCoordinator::check_hidden(const Scene& scene) noexcept
+{
+    if (!last_hidden_)
+        return;
+    if (scene.id() != hidden_scene_) {
+        last_hidden_.reset();
+        return;
+    }
+    const auto visible = scene.entity_local_visibility(*last_hidden_);
+    if (!visible || visible.value())
+        last_hidden_.reset();
 }
 
 Result<void> ToolCoordinator::update(Scene& scene, Viewport& viewport,
@@ -101,8 +134,9 @@ Result<void> ToolCoordinator::update(Scene& scene, Viewport& viewport,
         primary_press_position_ = context.input.pointer_position_pixels;
     }
 
-    const float click_threshold = selection_.settings().click_drag_threshold_pixels;
-    if (primary.down && primary_press_position_.has_value() &&
+    const float click_threshold =
+        selection_.settings().click_drag_threshold_pixels * context.target_pixels_per_unit;
+    if ((primary.down || primary.released) && primary_press_position_.has_value() &&
         (context.camera_moved ||
          pointer_distance_squared(*primary_press_position_, context.input.pointer_position_pixels) >
              click_threshold * click_threshold)) {
@@ -122,8 +156,8 @@ Result<void> ToolCoordinator::update(Scene& scene, Viewport& viewport,
 Result<void> ToolCoordinator::handle_primary_release(Scene& scene, Viewport& viewport,
                                                      const ToolUpdateInput& context) noexcept
 {
-    const bool is_click = primary_press_position_.has_value() && context.input.hovered &&
-                          !context.navigation_captured;
+    const bool is_click =
+        primary_press_position_.has_value() && accepts_primary_click(context, active_tool_);
     primary_press_position_.reset();
     if (!is_click) {
         return {};
@@ -155,12 +189,20 @@ Result<void> ToolCoordinator::apply_primary_hit(Scene& scene, Viewport& viewport
     if (active_tool_ == ViewerTool::distance_measurement) {
         return measurement_.place_hit(scene, hit);
     }
-    if (context.modifiers.shift) {
-        return context.selection_changes_allowed
-                   ? scene.set_entity_local_visibility(hit.entity, false)
-                   : Result<void>{};
+    if (active_tool_ == ViewerTool::selection && context.modifiers.shift) {
+        if (!context.selection_changes_allowed)
+            return {};
+        auto result = scene.set_entity_local_visibility(hit.entity, false);
+        if (result) {
+            hidden_scene_ = scene.id();
+            last_hidden_ = hit.entity;
+        }
+        return result;
     }
-    return viewport.set_examine_pivot(scene, context.camera, hit.world_position);
+    auto result = viewport.set_examine_pivot(scene, context.camera, hit.world_position);
+    if (result)
+        ++pivot_revision_;
+    return result;
 }
 
 Result<void> ToolCoordinator::update_measurement_preview(Scene& scene, Viewport& viewport,
@@ -172,8 +214,8 @@ Result<void> ToolCoordinator::update_measurement_preview(Scene& scene, Viewport&
         return {};
     }
 
-    const bool preview_allowed =
-        context.input.hovered && !primary_down && !context.navigation_captured;
+    const bool preview_allowed = context.input.hovered && !primary_down &&
+                                 !context.navigation_captured && !context.camera_moved;
     if (!measurement_.wants_preview_pick(scene, viewport, context.input.pointer_position_pixels,
                                          preview_allowed)) {
         if (!preview_allowed) {
@@ -218,12 +260,14 @@ const SelectionTool& ToolCoordinator::selection() const noexcept
 const char* tool_name(ViewerTool tool) noexcept
 {
     switch (tool) {
+    case ViewerTool::navigation:
+        return "Navigation Mode";
     case ViewerTool::selection:
-        return "Select";
+        return "Selection Mode";
     case ViewerTool::distance_measurement:
-        return "Measure Distance";
+        return "Measure Mode";
     }
-    return "Select";
+    return "Navigation Mode";
 }
 
 const char* measurement_state_name(DistanceMeasurementState state) noexcept

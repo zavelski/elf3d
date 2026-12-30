@@ -198,7 +198,7 @@ interaction_input(const NavigationInput& input) noexcept
 
 [[nodiscard]] Float3 direction_from_angles(float yaw, float pitch) noexcept
 {
-    const float cosine = std::cos(pitch);
+    const float cosine = std::abs(pitch) == half_pi ? 0.0F : std::cos(pitch);
     return math::normalized(
         Float3{cosine * std::sin(yaw), std::sin(pitch), cosine * std::cos(yaw)});
 }
@@ -208,8 +208,8 @@ void apply_orbit_delta(Float2 delta, const OrbitNavigationSettings& settings, fl
 {
     yaw -= delta.x * settings.orbit_sensitivity;
     const float vertical_sign = settings.invert_vertical_orbit ? 1.0F : -1.0F;
-    pitch += delta.y * vertical_sign * settings.orbit_sensitivity;
-    pitch = std::clamp(pitch, settings.minimum_pitch_radians, settings.maximum_pitch_radians);
+    pitch = constrained_pitch(pitch, delta.y * vertical_sign * settings.orbit_sensitivity,
+                              settings.minimum_pitch_radians, settings.maximum_pitch_radians);
     yaw = std::remainder(yaw, pi * 2.0F);
 }
 
@@ -266,10 +266,7 @@ struct PanRequest final {
     }
 
     const Float3 direction = direction_from_angles(request.yaw_radians, request.pitch_radians);
-    Float3 right = math::normalized(math::cross(direction, Float3{0.0F, 1.0F, 0.0F}));
-    if (!finite_vector(right) || math::vector_length(right) <= minimum_axis_length) {
-        right = Float3{1.0F, 0.0F, 0.0F};
-    }
+    const Float3 right = orbit_right(request.yaw_radians);
 
     const Float3 up = math::normalized(math::cross(right, direction));
     const Float3 offset =
@@ -605,6 +602,17 @@ OrbitNavigationController::update(scene::Storage& scene, const NavigationUpdateR
         cancel_interaction();
         return NavigationUpdate{};
     }
+    if (request.input.orientation)
+        return orient(scene, request.camera, *request.input.orientation);
+
+    return move_camera(scene, request, visibility);
+}
+
+Result<NavigationUpdate>
+OrbitNavigationController::move_camera(scene::Storage& scene,
+                                       const NavigationUpdateRequest& request,
+                                       const scene::VisibilityFilter& visibility)
+{
     UpdateFrame frame = make_update_frame(request);
     if (frame.stop) {
         return frame.result;

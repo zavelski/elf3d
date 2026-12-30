@@ -2,10 +2,38 @@
 #include "renderer_detail.h"
 #include <renderer/renderer.h>
 
+#include <algorithm>
+#include <span>
 #include <string>
 
 namespace elf3d::renderer {
 namespace {
+[[nodiscard]] ShaderPipelineKind occlusion_variant(ShaderPipelineKind kind) noexcept
+{
+    switch (kind) {
+    case ShaderPipelineKind::core:
+        return ShaderPipelineKind::core_ao;
+    case ShaderPipelineKind::extended:
+        return ShaderPipelineKind::extended_ao;
+    case ShaderPipelineKind::core_edges:
+        return ShaderPipelineKind::core_edges_ao;
+    default:
+        return ShaderPipelineKind::extended_edges_ao;
+    }
+}
+
+[[nodiscard]] bool uses_occlusion(const RenderRequest& request,
+                                  std::span<const graphics::DrawIndexedDescription> prefix) noexcept
+{
+    const auto& lighting = request.environment_lighting;
+    if (request.options.shading_mode != RenderShadingMode::standard ||
+        lighting.screen_space_ao_strength <= 0 ||
+        (lighting.intensity <= 0 && request.lighting.ambient_intensity <= 0))
+        return false;
+    return std::any_of(prefix.begin(), prefix.end(),
+                       [](const auto& draw) { return !draw.unlit && !draw.lightmap_intensity; });
+}
+
 Error family_error(ShaderPipelineKind kind, const Error& error)
 {
     constexpr std::array names{"Core material",
@@ -45,8 +73,9 @@ Error family_error(ShaderPipelineKind kind, const Error& error)
            kind == ShaderPipelineKind::extended_edges_ao;
 }
 [[nodiscard]] Result<std::unique_ptr<graphics::GraphicsPipelinePreparation>>
-begin_pipeline(graphics::Device& device, ShaderPipelineKind kind)
+begin_pipeline(graphics::Device& device, std::size_t slot)
 {
+    const auto kind = surface_pipeline_kinds[slot];
     const bool edges = uses_triangle_edges(kind);
     std::string core_source;
     std::string_view fragment = main_fragment_shader_source();
@@ -91,10 +120,28 @@ begin_pipeline(graphics::Device& device, ShaderPipelineKind kind)
     return GraphicsPreparationPhase::shader_setup;
 }
 } // namespace
-Result<SceneResourceWork> PipelineResources::advance(graphics::Device& device,
-                                                     ShaderPipelineKind kind,
+
+std::size_t surface_pipeline_slot(const RenderRequest& request, ShaderPipelineKind kind,
+                                  graphics::IndexedBatch& batch) noexcept
+{
+    const auto draws = batch.descriptions;
+    const auto optical = std::find_if(draws.begin(), draws.end(),
+                                      [](const auto& draw) { return draw.optical_queue; });
+    const auto prefix = draws.first(static_cast<std::size_t>(optical - draws.begin()));
+    const bool ao = uses_occlusion(request, prefix);
+    if (ao) {
+        batch.opaque_count = prefix.size();
+        batch.occlusion_strength = request.environment_lighting.screen_space_ao_strength;
+    }
+    return pipeline_slot(ao ? occlusion_variant(kind) : kind);
+}
+
+Result<SceneResourceWork> PipelineResources::advance(graphics::Device& device, std::size_t slot,
                                                      const GraphicsPreparationBudget& budget)
 {
+    if (slot >= ready.size())
+        return Error{ErrorCode::invalid_argument, "Unsupported surface shader slot"};
+    const auto kind = surface_pipeline_kinds[slot];
     SceneResourceWork work;
     work.shared_resource = true;
     work.shader_pipeline = kind;
@@ -104,9 +151,7 @@ Result<SceneResourceWork> PipelineResources::advance(graphics::Device& device,
     attempt.phase = work.phase;
     attempt.shader_pipeline = kind;
     attempt.shader_step = work.shader_step;
-    if (pipeline_slot(kind) >= ready.size())
-        return Error{ErrorCode::invalid_argument, "Unsupported surface shader family"};
-    if (ready[pipeline_slot(kind)]) {
+    if (ready[slot]) {
         work.progressed = true;
         return work;
     }
@@ -116,11 +161,11 @@ Result<SceneResourceWork> PipelineResources::advance(graphics::Device& device,
         if (budget.driver_calls < 1)
             return work;
         attempt.driver_call_limit = 1;
-        auto created = begin_pipeline(device, kind);
+        auto created = begin_pipeline(device, slot);
         if (!created)
             return family_error(kind, created.error());
         pending = std::move(created).value();
-        active = kind;
+        active_slot = slot;
         work.driver_calls = static_cast<std::uint32_t>(pending->driver_calls());
         work.progressed = true;
         return work;
@@ -135,7 +180,7 @@ PipelineResources::advance_pending(const GraphicsPreparationBudget& budget)
     const auto next = pending->request();
     if (!next)
         return next.error();
-    work.shader_pipeline = active;
+    work.shader_pipeline = surface_pipeline_kinds[active_slot];
     work.phase = phase_of(next.value().phase);
     work.shader_step = next.value().phase;
     if (next.value().driver_call_limit > budget.driver_calls)
@@ -147,7 +192,7 @@ PipelineResources::advance_pending(const GraphicsPreparationBudget& budget)
     auto step = pending->advance();
     if (!step) {
         failed = true;
-        return family_error(active, step.error());
+        return family_error(surface_pipeline_kinds[active_slot], step.error());
     }
     work.driver_calls = step.value().driver_calls;
     work.progressed = true;
@@ -165,7 +210,7 @@ Result<void> PipelineResources::accept_pending()
         failed = true;
         return pipeline.error();
     }
-    ready[pipeline_slot(active)] = std::move(pipeline).value();
+    ready[active_slot] = std::move(pipeline).value();
     pending.reset();
     return {};
 }
@@ -214,12 +259,12 @@ bool PipelineResources::complete() const noexcept
     return std::all_of(ready.begin(), ready.end(),
                        [](const auto& pipeline) { return bool(pipeline); });
 }
-ShaderPipelineKind PipelineResources::next_kind() const noexcept
+std::size_t PipelineResources::next_slot() const noexcept
 {
     for (std::size_t slot = 0; slot < ready.size(); ++slot)
         if (!ready[slot])
-            return surface_pipeline_kinds[slot];
-    return ShaderPipelineKind::core;
+            return slot;
+    return 0;
 }
 bool PipelineResources::needs_retirement() const noexcept
 {

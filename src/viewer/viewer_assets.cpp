@@ -263,22 +263,41 @@ ImTextureRef ToolbarTexture::texture_ref() const noexcept
 struct ToolbarIconSpec {
     ToolbarIcon icon;
     const char* file_name;
+    ToolbarIcon neutral = ToolbarIcon::count;
 };
 
-constexpr std::array<ToolbarIconSpec, static_cast<std::size_t>(ToolbarIcon::count)>
-    toolbar_icon_specs{{
-        {ToolbarIcon::open, "open.png"},
-        {ToolbarIcon::save_as, "save_as.png"},
-        {ToolbarIcon::fit_view, "fit_view.png"},
-        {ToolbarIcon::reset_camera, "reset_camera.png"},
-        {ToolbarIcon::select, "select.png"},
-        {ToolbarIcon::measure, "measure.png"},
-        {ToolbarIcon::hide_selected, "hide_selected.png"},
-        {ToolbarIcon::show_selected, "show_selected.png"},
-        {ToolbarIcon::isolate_selected, "isolate_selected.png"},
-        {ToolbarIcon::show_all, "show_all.png"},
-        {ToolbarIcon::reset_layout, "reset_layout.png"},
-    }};
+constexpr auto toolbar_icon_specs = std::to_array<ToolbarIconSpec>({
+    {ToolbarIcon::open, "open.png"},
+    {ToolbarIcon::save_as, "save_as.png"},
+    {ToolbarIcon::fit_view, "fit_view.png"},
+    {ToolbarIcon::reset_camera, "reset_camera.png"},
+    {ToolbarIcon::select, "select.png", ToolbarIcon::select_gray},
+    {ToolbarIcon::measure, "measure.png", ToolbarIcon::measure_gray},
+    {ToolbarIcon::view_pbr, "view_pbr.png", ToolbarIcon::view_pbr_gray},
+    {ToolbarIcon::view_textured, "view_textured.png", ToolbarIcon::view_textured_gray},
+    {ToolbarIcon::view_unlit, "view_unlit.png", ToolbarIcon::view_unlit_gray},
+    {ToolbarIcon::view_wireframe, "view_wireframe.png", ToolbarIcon::view_wireframe_gray},
+    {ToolbarIcon::view_solid, "view_solid.png", ToolbarIcon::view_solid_gray},
+    {ToolbarIcon::view_normals, "view_normals.png", ToolbarIcon::view_normals_gray},
+    {ToolbarIcon::view_orientation, "view_orientation.png", ToolbarIcon::view_orientation_gray},
+    {ToolbarIcon::view_checker, "view_checker.png", ToolbarIcon::view_checker_gray},
+    {ToolbarIcon::hide_selected, "hide_selected.png"},
+    {ToolbarIcon::show_selected, "show_selected.png"},
+    {ToolbarIcon::isolate_selected, "isolate_selected.png"},
+    {ToolbarIcon::show_all, "show_all.png"},
+    {ToolbarIcon::reset_layout, "reset_layout.png"},
+});
+
+// Match the pale 132..234 range of the stage artwork while retaining edges and alpha.
+void make_neutral(DecodedImage& image) noexcept
+{
+    auto& pixels = image.rgba;
+    for (std::size_t i = 0; i + 3 < pixels.size(); i += 4) {
+        const auto gray = static_cast<unsigned char>(
+            132 + (3 * pixels[i] + 6 * pixels[i + 1] + pixels[i + 2]) / 25);
+        pixels[i] = pixels[i + 1] = pixels[i + 2] = gray;
+    }
+}
 
 [[nodiscard]] ToolbarIcons load_toolbar_icons(const std::filesystem::path& asset_root)
 {
@@ -287,9 +306,11 @@ constexpr std::array<ToolbarIconSpec, static_cast<std::size_t>(ToolbarIcon::coun
     for (const ToolbarIconSpec& spec : toolbar_icon_specs) {
         std::optional<DecodedImage> image = decode_png_rgba(icon_root / spec.file_name);
         if (image.has_value()) {
-            const bool uploaded =
-                icons.textures[static_cast<std::size_t>(spec.icon)].upload(*image);
-            (void)uploaded;
+            (void)icons.textures[static_cast<std::size_t>(spec.icon)].upload(*image);
+            if (spec.neutral != ToolbarIcon::count) {
+                make_neutral(*image);
+                (void)icons.textures[static_cast<std::size_t>(spec.neutral)].upload(*image);
+            }
         }
     }
     return icons;

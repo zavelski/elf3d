@@ -89,7 +89,8 @@ struct RenderListFilters {
 };
 [[nodiscard]] Result<RenderList> build_render_list(const scene::Storage& scene, EntityId camera,
                                                    Extent2D extent,
-                                                   const RenderListFilters& filters);
+                                                   const RenderListFilters& filters,
+                                                   std::vector<RenderItem> storage = {});
 
 [[nodiscard]] Result<RenderList> build_render_list(const scene::Storage& scene, EntityId camera,
                                                    Extent2D extent);
@@ -198,16 +199,14 @@ class Renderer final {
         RenderStatistics statistics;
     };
 
-    struct PreparedDraw final {
-        std::size_t packet_index = 0;
-        std::array<std::size_t, graphics::material_texture_count> texture_indices{};
-        std::array<std::size_t, graphics::material_texture_count> image_indices{};
-        std::array<bool, graphics::material_texture_count> document_images{};
-        std::array<bool, graphics::material_texture_count> has_textures{};
-        std::uint64_t material_identity = 0;
-        graphics::DrawIndexedDescription description;
-    };
-
+    struct PreparedDraw;
+    [[nodiscard]] static Result<void>
+    outline_surfaces(const scene::Storage& scene, const std::optional<ViewportOutline>& requested,
+                     std::span<const PreparedDraw> prepared,
+                     std::span<graphics::DrawIndexedDescription> descriptions,
+                     RenderStatistics& statistics);
+    [[nodiscard]] Result<void> prepare_visible_draws(const scene::Storage& scene, RenderPass& pass,
+                                                     std::vector<PreparedDraw>& prepared);
     [[nodiscard]] Result<void> draw_render_items(const scene::Storage& scene,
                                                  graphics::RenderTarget& target, RenderPass& pass);
     [[nodiscard]] Result<void>
@@ -215,7 +214,7 @@ class Renderer final {
                            std::span<graphics::StaticMesh* const> meshes,
                            std::span<graphics::DrawIndexedDescription> descriptions,
                            RenderPass& pass);
-    [[nodiscard]] Result<bool> ensure_pipeline_resources(ShaderPipelineKind kind);
+    [[nodiscard]] Result<bool> ensure_pipeline_resources(std::size_t slot);
     struct EnvironmentSlot final {
         std::unique_ptr<EnvironmentResources> resources;
         std::unique_ptr<EnvironmentPreparation> preparation;
@@ -247,14 +246,9 @@ class Renderer final {
                                     PreparedDraw& prepared) const;
     [[nodiscard]] std::uint64_t
     count_material_switches(const std::vector<PreparedDraw>& prepared) const noexcept;
-    [[nodiscard]] Result<std::size_t> cached_draw_packet_index(const scene::Storage& scene,
-                                                               const RenderItem& item,
-                                                               RenderStatistics& statistics);
-    [[nodiscard]] DrawPacket& mutable_draw_packet(const scene::Storage& scene,
-                                                  const RenderItem& item,
-                                                  std::size_t packet_index) noexcept;
-    [[nodiscard]] const DrawPacket& draw_packet(const scene::Storage& scene, const RenderItem& item,
-                                                std::size_t packet_index) const noexcept;
+    [[nodiscard]] Result<DrawPacket*> cached_draw_packet(const scene::Storage& scene,
+                                                         const RenderItem& item,
+                                                         RenderStatistics& statistics);
     void synchronize_draw_packet_cache(const scene::Storage& scene);
     [[nodiscard]] Result<void> draw_render_overlay(graphics::RenderTarget& target,
                                                    RenderPass& pass);

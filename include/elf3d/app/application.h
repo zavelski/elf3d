@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string_view>
 
 namespace elf3d {
@@ -22,7 +23,7 @@ namespace app::detail {
 class ApplicationRunner;
 struct ApplicationFrame;
 struct ApplicationServices;
-struct WindowTitleRequest;
+struct WindowRequests;
 } // namespace app::detail
 
 enum class PresentationMode : std::uint8_t {
@@ -35,6 +36,12 @@ enum class ApplicationWindowVisibility : std::uint8_t {
     hidden,
 };
 
+// One square rendition of a window icon, packed top to bottom with straight alpha.
+struct WindowIconImage {
+    std::uint32_t size = 0;
+    std::span<const std::uint8_t> rgba8;
+};
+
 struct ApplicationOptions {
     // Borrowed strings must remain valid for the complete run_application call.
     std::string_view title = "Elf3D Application";
@@ -42,6 +49,12 @@ struct ApplicationOptions {
     PresentationMode presentation_mode = PresentationMode::synchronized;
     ApplicationWindowVisibility initial_visibility = ApplicationWindowVisibility::visible;
     bool force_d24_depth_buffer = false;
+    // Visible windows can start maximized and restore to initial_window_extent.
+    bool initially_maximized = false;
+    // Optional. The images and pixels are borrowed through run_application.
+    std::span<const WindowIconImage> window_icon;
+    // Request a dark native caption where supported. False uses desktop defaults.
+    bool dark_title_bar = false;
 };
 
 struct GraphicsContextSnapshot {
@@ -71,12 +84,15 @@ class ApplicationContext final {
     [[nodiscard]] float dpi_scale() const noexcept;
     [[nodiscard]] InteractionArbiter& interaction_arbiter() const noexcept;
     [[nodiscard]] const GraphicsContextSnapshot& graphics_context() const noexcept;
+    // Minimized windows retain the last normal or maximized state.
+    [[nodiscard]] bool window_maximized() const noexcept;
 
   private:
     friend class app::detail::ApplicationRunner;
 
     ApplicationContext(const app::detail::ApplicationFrame& frame,
-                       const app::detail::ApplicationServices& services) noexcept;
+                       const app::detail::ApplicationServices& services,
+                       bool window_maximized) noexcept;
 
     Engine* engine_ = nullptr;
     Extent2D window_extent_;
@@ -84,6 +100,7 @@ class ApplicationContext final {
     float dpi_scale_ = 1.0F;
     InteractionArbiter* interaction_arbiter_ = nullptr;
     const GraphicsContextSnapshot* graphics_context_ = nullptr;
+    bool window_maximized_ = false;
 };
 
 struct ApplicationFrameStatistics {
@@ -113,9 +130,14 @@ class ApplicationUpdateContext final {
 
     void request_exit() noexcept;
     void set_presentation_mode(PresentationMode mode) noexcept;
+    // Applied after a successful update, independently of the title text.
+    void set_dark_title_bar(bool enabled) noexcept;
     // Copies a nonempty UTF-8 title without embedded NUL. The host applies it
     // after this update succeeds; the caller's string need not survive the call.
     [[nodiscard]] Result<void> set_window_title(std::string_view title) noexcept;
+    // Copies 1..16 sizes (1..1024 pixels each) before returning. The desktop
+    // selects the appropriate sizes after a successful update, where supported.
+    [[nodiscard]] Result<void> set_window_icon(std::span<const WindowIconImage> images) noexcept;
 
   private:
     friend class app::detail::ApplicationRunner;
@@ -136,7 +158,7 @@ class ApplicationUpdateContext final {
     bool exit_requested_ = false;
     std::optional<PresentationMode> requested_presentation_mode_;
     // Host-owned, borrowed only for this update callback.
-    app::detail::WindowTitleRequest* window_title_request_ = nullptr;
+    app::detail::WindowRequests* window_requests_ = nullptr;
     const InputSnapshot* input_ = nullptr;
     InteractionArbiter* interaction_arbiter_ = nullptr;
     const std::string_view* dropped_files_ = nullptr;

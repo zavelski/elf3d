@@ -30,6 +30,21 @@ uniform float u_exposure_ev;
 uniform int u_tone_mapping;
 uniform vec4 u_background_color;
 uniform bool u_background_fixed;
+uniform sampler2D u_outline_mask;
+uniform vec4 u_outline;
+
+float silhouette()
+{
+    float center = texture(u_outline_mask, v_texcoord).a;
+    if (center <= 0.001) return 0.0;
+    vec2 step_uv = u_outline.w / vec2(textureSize(u_outline_mask, 0));
+    float inner = center;
+    for (int i = 0; i < 8; ++i) {
+        float a = float(i) * 0.7853981634;
+        inner = min(inner, texture(u_outline_mask, v_texcoord + step_uv * vec2(cos(a), sin(a))).a);
+    }
+    return smoothstep(0.01, 0.85, (center - inner) / center);
+}
 
 layout(location = 0) out vec4 fragment_color;
 
@@ -114,6 +129,8 @@ void main()
     } else {
         display_linear = transform_foreground(color);
     }
+    if (u_outline.w > 0.0)
+        display_linear = mix(display_linear, u_outline.rgb, silhouette());
     fragment_color = vec4(linear_to_srgb(display_linear), clamp(alpha, 0.0, 1.0));
 }
 )glsl";

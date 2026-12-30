@@ -36,7 +36,7 @@
   <ItemDefinitionGroup>
     <ClCompile>
       <AdditionalIncludeDirectories>$(Elf3DRoot)include;$(Elf3DRoot)src;$(Elf3DRoot)src\viewer;$(Elf3DRoot)third_party\glfw\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>WIN32;_WINDOWS;ELF3D_VIEWER_TEST_BINARY_DIR="$(Elf3DTestRootForward)";ELF3D_VERSION="$(Elf3DVersion)";ELF3D_IMGUI_BRANCH="docking";ELF3D_IMGUI_COMMIT_SHA="036bf939b6f8d74ad76bcf926b757c56e68c54ff";_MBCS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;ELF3D_VIEWER_TEST_BINARY_DIR="$(Elf3DTestRootForward)";ELF3D_VERSION="$(Elf3DVersion)";ELF3D_IMGUI_BRANCH="docking";ELF3D_IMGUI_COMMIT_SHA="b8287e786bd5003f5c9f6e41949a2bf9f66ed819";_MBCS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalOptions>%(AdditionalOptions) /external:I "$(Elf3DRoot)third_party/imgui" /external:I "$(Elf3DRoot)third_party/imgui/backends"</AdditionalOptions>
     </ClCompile>
     <Link>
@@ -241,6 +241,18 @@
     </ClCompile>
     <ClCompile Include="..\..\src\viewer\viewer_tools.cpp">
       <ObjectFileName>$(IntDir)src_viewer_viewer_tools.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_hover.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_hover.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_orientation.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_orientation.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_orientation_geometry.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_orientation_geometry.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\viewer\viewer_view_feedback.cpp">
+      <ObjectFileName>$(IntDir)src_viewer_viewer_view_feedback.obj</ObjectFileName>
     </ClCompile>
     <ClCompile Include="..\..\src\viewer\viewer_viewport.cpp">
       <ObjectFileName>$(IntDir)src_viewer_viewer_viewport.obj</ObjectFileName>

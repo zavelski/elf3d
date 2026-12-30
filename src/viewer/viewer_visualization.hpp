@@ -36,13 +36,13 @@ inline constexpr std::array visualization_catalog{
     VisualizationPresetInfo{"solid", "Solid",
                             "Opaque matte geometry; ignores textures, alpha and transmission.",
                             RenderShadingMode::solid},
-    VisualizationPresetInfo{"solid_wireframe", "Solid + Wireframe",
-                            "Opaque shape and antialiased triangle edges in one surface pass.",
-                            RenderShadingMode::solid},
     VisualizationPresetInfo{
-        "wireframe", "Wireframe",
-        "Visible triangle topology; opaque background-colored surfaces hide rear edges.",
-        RenderShadingMode::wireframe},
+        "solid_wireframe", "Wireframe",
+        "Triangle edges over shaded surfaces. Turn off Solid fill for edges only.",
+        RenderShadingMode::solid},
+    VisualizationPresetInfo{"wireframe", "Wireframe",
+                            "Triangle edges only. Turn on Solid fill to show shaded surfaces.",
+                            RenderShadingMode::wireframe},
     VisualizationPresetInfo{"normals", "Normals",
                             "Geometry normals as RGB; opaque, ignores normal maps.",
                             RenderShadingMode::normals},
@@ -73,10 +73,118 @@ struct VisualizationSettings {
     bool show_legend = true;
     bool operator==(const VisualizationSettings&) const = default;
 };
+[[nodiscard]] constexpr bool is_wireframe(VisualizationPreset preset) noexcept
+{
+    return preset == VisualizationPreset::solid_wireframe ||
+           preset == VisualizationPreset::wireframe;
+}
+
+// A toolbar slot owns one or two modes. Both wireframe styles use the same icon.
+enum class VisualizationSlot : std::uint8_t { pbr, texture, geometry, normals, checker };
+inline constexpr std::size_t visualization_mode_count = 5;
+
+[[nodiscard]] constexpr VisualizationSlot visualization_slot(VisualizationPreset preset) noexcept
+{
+    switch (preset) {
+    case VisualizationPreset::textured:
+    case VisualizationPreset::unlit:
+        return VisualizationSlot::texture;
+    case VisualizationPreset::solid:
+    case VisualizationPreset::solid_wireframe:
+    case VisualizationPreset::wireframe:
+        return VisualizationSlot::geometry;
+    case VisualizationPreset::normals:
+    case VisualizationPreset::face_orientation:
+        return VisualizationSlot::normals;
+    case VisualizationPreset::uv_checker:
+        return VisualizationSlot::checker;
+    default:
+        return VisualizationSlot::pbr;
+    }
+}
+
 struct VisualizationState {
     VisualizationPreset active = VisualizationPreset::pbr;
     std::array<VisualizationSettings, visualization_preset_count> presets;
+    bool wireframe_solid_fill = true;
+    bool unlit = false;
+    bool solid = false;
+    bool face_orientation = false;
     bool operator==(const VisualizationState&) const = default;
+
+    void remember(VisualizationPreset preset) noexcept
+    {
+        switch (visualization_slot(preset)) {
+        case VisualizationSlot::texture:
+            unlit = preset == VisualizationPreset::unlit;
+            break;
+        case VisualizationSlot::geometry:
+            solid = preset == VisualizationPreset::solid;
+            if (!solid)
+                wireframe_solid_fill = preset == VisualizationPreset::solid_wireframe;
+            break;
+        case VisualizationSlot::normals:
+            face_orientation = preset == VisualizationPreset::face_orientation;
+            break;
+        default:
+            break;
+        }
+    }
+
+    void select(VisualizationPreset preset) noexcept
+    {
+        remember(preset);
+        active = preset;
+    }
+
+    [[nodiscard]] VisualizationPreset wireframe_preset() const noexcept
+    {
+        return wireframe_solid_fill ? VisualizationPreset::solid_wireframe
+                                    : VisualizationPreset::wireframe;
+    }
+
+    [[nodiscard]] std::array<VisualizationPreset, visualization_mode_count> modes() const noexcept
+    {
+        return {VisualizationPreset::pbr,
+                unlit ? VisualizationPreset::unlit : VisualizationPreset::textured,
+                solid ? VisualizationPreset::solid : wireframe_preset(),
+                face_orientation ? VisualizationPreset::face_orientation
+                                 : VisualizationPreset::normals,
+                VisualizationPreset::uv_checker};
+    }
+
+    [[nodiscard]] auto menu_modes() const noexcept
+    {
+        return std::array{VisualizationPreset::pbr,
+                          VisualizationPreset::textured,
+                          VisualizationPreset::unlit,
+                          wireframe_preset(),
+                          VisualizationPreset::solid,
+                          VisualizationPreset::normals,
+                          VisualizationPreset::face_orientation,
+                          VisualizationPreset::uv_checker};
+    }
+
+    [[nodiscard]] std::array<VisualizationPreset, 2>
+    variants(VisualizationPreset preset) const noexcept
+    {
+        switch (visualization_slot(preset)) {
+        case VisualizationSlot::texture:
+            return {VisualizationPreset::textured, VisualizationPreset::unlit};
+        case VisualizationSlot::geometry:
+            return {wireframe_preset(), VisualizationPreset::solid};
+        case VisualizationSlot::normals:
+            return {VisualizationPreset::normals, VisualizationPreset::face_orientation};
+        default:
+            return {preset, preset};
+        }
+    }
+
+    [[nodiscard]] VisualizationPreset alternate(VisualizationPreset preset) const noexcept
+    {
+        const auto pair = variants(preset);
+        return preset == pair[0] ? pair[1] : pair[0];
+    }
 };
 [[nodiscard]] VisualizationSettings
 default_visualization_settings(VisualizationPreset preset) noexcept;

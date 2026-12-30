@@ -415,23 +415,23 @@ class TemporaryViewerState final {
     ViewerPreferencesState preferences;
     preferences.storage_path = temporary.path() / "settings" / "viewer-settings.ini";
     remember_model_directory(preferences, first / "model.gltf");
-    if (std::filesystem::exists(preferences.storage_path)) {
+    const auto keeps_open_folder = [&] {
+        ViewerPreferencesState loaded;
+        loaded.storage_path = preferences.storage_path;
+        load_viewer_preferences(loaded);
+        return same_path_key(preferences.last_model_directory, first) &&
+               same_path_key(loaded.last_model_directory, first);
+    };
+    if (std::filesystem::exists(preferences.storage_path) || !keeps_open_folder()) {
         return 39;
     }
-    if (!request_viewer_preferences_save(preferences, {})) {
-        return 39;
-    }
-    ViewerPreferencesState loaded;
-    loaded.storage_path = preferences.storage_path;
-    load_viewer_preferences(loaded);
-    if (!same_path_key(preferences.last_model_directory, first) ||
-        !same_path_key(loaded.last_model_directory, first)) {
-        return 39;
+    if (!request_viewer_preferences_save(preferences, {}) ||
+        !std::filesystem::exists(preferences.storage_path) || !keeps_open_folder()) {
+        return 44;
     }
     if (!request_viewer_preferences_reset(preferences) ||
-        std::filesystem::exists(preferences.storage_path) ||
-        !preferences.last_model_directory.empty()) {
-        return 39;
+        std::filesystem::exists(preferences.storage_path) || !keeps_open_folder()) {
+        return 45;
     }
     return 0;
 }

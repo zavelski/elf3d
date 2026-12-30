@@ -7,9 +7,15 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace elf3d::viewer {
 
@@ -79,19 +85,84 @@ void build_save_error_modal(ViewerFrameContext& state)
     pop_professional_dialog_style();
 }
 
-const char* graphics_backend_name(elf3d::GraphicsBackend backend) noexcept
+namespace {
+struct Status {
+    std::string action;
+    const char* hint;
+};
+
+void measure_status(Status& status, const ToolCoordinator& tools, const SceneSession& scene,
+                    const Viewport& engine_viewport)
 {
-    return backend == elf3d::GraphicsBackend::opengl ? "OpenGL 4.1 core" : "Unknown";
+    auto& [action, hint] = status;
+    if (tools.active_tool() == ViewerTool::distance_measurement) {
+        const auto m = tools.measurement().snapshot(*scene.scene, engine_viewport, true);
+        hint = !m.first_point                 ? "Pick point A"
+               : !m.second_point              ? "Pick point B    Esc cancel"
+               : tools.measurement().moving() ? "Release to set point    Esc cancel"
+                                              : "Drag A or B    Click to start again";
+        if (m.first_point && (m.second_point || m.preview_point))
+            action += "   " + format_distance(m.second_point ? m.distance_meters
+                                                             : m.preview_distance_meters,
+                                              tools.measurement().settings().display_unit);
+    }
+}
+const char* scene_hint(const ViewerInteractionFrameState& input)
+{
+    const char* hint = "Click pivot    Drag orbit    Ctrl select    Shift hide";
+    if (input.scene_hovered && input.control)
+        hint = input.shift ? "Click to toggle selection" : "Click to select";
+    else if (input.scene_hovered && input.shift)
+        hint = "Click to hide";
+    else if (input.hover.sample && !input.hover.label.empty())
+        hint = input.hover.label.c_str();
+    return hint;
 }
 
-[[nodiscard]] float viewer_frame_rate(const ViewerFrameContext& state) noexcept
+Status scene_status(const ViewerFrameContext& state, const ToolCoordinator& tools,
+                    const SceneSession& scene, const Viewport& engine_viewport)
 {
-    return state.interaction.frame_delta_seconds > 0.0
-               ? static_cast<float>(1.0 / state.interaction.frame_delta_seconds)
-               : 0.0F;
-}
+    const auto& input = state.interaction;
+    if (input.orientation.tracking || input.orientation.hot)
+        return {"Orientation",
+                "Click view    Drag orbit    Alt snap    Right-click views    Esc cancel"};
+    std::string action = tool_name(tools.active_tool());
+    const auto* hint = tools.active_tool() == ViewerTool::navigation
+                           ? "Click pivot    Drag orbit    Middle drag pan    Wheel zoom"
+                           : scene_hint(input);
+    Status status{std::move(action), hint};
+    measure_status(status, tools, scene, engine_viewport);
 
-void build_status_bar(const ViewerFrameContext& state, const elf3d::Engine& engine,
+    return status;
+}
+void selection_status(std::string& action, const ToolCoordinator& tools,
+                      const Viewport& engine_viewport)
+{
+    if (engine_viewport.is_isolating())
+        action += "   /   Isolated";
+    const auto count = tools.selection().browser_selection().size();
+    if (count)
+        action +=
+            "   /   " + std::to_string(count) +
+            (tools.selection().browser_domain() == BrowserSelectionDomain::resources ? " resources"
+                                                                                     : " selected");
+}
+void draw_status(const Status& status)
+{
+    const auto& [action, hint] = status;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(action.c_str());
+    const auto fits = [](const char* text) {
+        return ImGui::GetContentRegionAvail().x >
+               ImGui::CalcTextSize(text).x + ImGui::GetFontSize();
+    };
+    ImGui::SameLine();
+    if (fits(hint)) {
+        ImGui::TextUnformatted(hint);
+    }
+}
+} // namespace
+void build_status_bar(const ViewerFrameContext& state, const elf3d::Engine&,
                       const SceneSession& scene, const elf3d::Viewport& engine_viewport,
                       const ToolCoordinator& tools)
 {
@@ -109,49 +180,145 @@ void build_status_bar(const ViewerFrameContext& state, const elf3d::Engine& engi
                                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                        ImGuiWindowFlags_NoScrollbar;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{8.0F, 2.0F});
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.86F, 0.86F, 0.86F, 1.00F});
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0.00F, 0.00F, 0.00F, 1.00F});
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetStyleColorVec4(ImGuiCol_MenuBarBg));
     if (ImGui::Begin("##Elf3DStatusBar", nullptr, flags)) {
-        const float fps = viewer_frame_rate(state);
-        const float frame_time_ms = fps > 0.0F ? 1000.0F / fps : 0.0F;
-        const elf3d::SelectionSnapshot selection = engine_viewport.selection_snapshot();
-        const std::string selection_status = selected_entity_label(scene, selection);
-        std::string isolation_status = "none";
-        const std::optional<elf3d::EntityId> isolated = engine_viewport.isolated_entity();
-        if (isolated.has_value()) {
-            isolation_status = entity_label(scene, *isolated);
-        }
-
-        const DistanceMeasurementSnapshot measurement = tools.measurement().snapshot(
-            *scene.scene, engine_viewport, tools.active_tool() == ViewerTool::distance_measurement);
-        std::string tool_status = std::string{"Tool: "} + tool_name(tools.active_tool());
-        if (tools.active_tool() == ViewerTool::distance_measurement) {
-            tool_status += " | ";
-            tool_status += measurement_state_name(measurement.state);
-            if (measurement.preview_point.has_value()) {
-                tool_status += " | ";
-                tool_status += format_distance(measurement.preview_distance_meters,
-                                               tools.measurement().settings().display_unit);
-            }
-        } else if (measurement.state == DistanceMeasurementState::complete) {
-            tool_status += " | Measurement: ";
-            tool_status += format_distance(measurement.distance_meters,
-                                           tools.measurement().settings().display_unit);
-        }
-        ImGui::Text("Elf3D  |  %s  |  Viewport %u x %u  |  FBO %s  |  Draws %llu  |  "
-                    "Triangles %llu  |  Selected: %s  |  Isolation: %s  |  %s  |  %.2f ms  "
-                    "|  %.1f FPS",
-                    graphics_backend_name(engine.graphics_backend()),
-                    state.rendering.view_dimensions.width, state.rendering.view_dimensions.height,
-                    state.rendering.framebuffer_valid ? "valid" : "inactive",
-                    static_cast<unsigned long long>(state.rendering.statistics.draw_calls),
-                    static_cast<unsigned long long>(state.rendering.statistics.triangles),
-                    selection_status.c_str(), isolation_status.c_str(), tool_status.c_str(),
-                    frame_time_ms, fps);
+        const ScopedFont font{state.presentation.panel_content_font};
+        auto status = scene_status(state, tools, scene, engine_viewport);
+        selection_status(status.action, tools, engine_viewport);
+        draw_status(status);
     }
     ImGui::End();
-    ImGui::PopStyleColor(2);
+    ImGui::PopStyleColor();
     ImGui::PopStyleVar();
+}
+
+namespace {
+
+constexpr ImU32 badge_blue = IM_COL32(27, 105, 164, 255);
+constexpr ImU32 badge_ink = IM_COL32(244, 249, 252, 255);
+
+// Coordinates are in the 64-unit badge. Both glyphs are symmetric about y = 32.
+bool inside_letter_e(float x, float y)
+{
+    if (x < 8 || x >= 28 || y >= 20)
+        return false;
+    return x < 15 || y >= 13 || (y < 3.5F && x < 26);
+}
+
+bool inside_digit_three(float x, float y)
+{
+    if (x < 45)
+        return (x >= 35 && y >= 13 && y < 20) || (x >= 38 && y < 3.5F);
+    const float dx = x - 45;
+    const float dy = y - 8.25F;
+    const float radius2 = dx * dx + dy * dy;
+    return radius2 >= 4.75F * 4.75F && radius2 <= 11.75F * 11.75F;
+}
+
+ImU32 sample_monogram(float x, float y)
+{
+    // Thicker E3 strokes stay legible in a 16 px caption, before fonts load.
+    const float distance = std::abs(y - 32);
+    const float dx = std::max(std::abs(x - 32) - 24, 0.0F);
+    const float dy = std::max(distance - 24, 0.0F);
+    if (dx * dx + dy * dy > 64)
+        return 0;
+    return inside_letter_e(x, distance) || inside_digit_three(x, distance) ? badge_ink : badge_blue;
+}
+
+// Windows picks the closest small and large images for the system DPI.
+constexpr std::array icon_sizes{16U, 20U, 24U, 28U, 32U, 40U, 48U, 56U, 64U};
+using IconPixels = std::array<std::vector<std::uint8_t>, icon_sizes.size()>;
+
+template <typename Sample>
+void append_icon_pixel(std::vector<std::uint8_t>& out, float x, float y, float scale, Sample sample)
+{
+    // Average only covered samples. The window host takes straight RGBA.
+    unsigned red = 0, green = 0, blue = 0, covered = 0;
+    for (int sy = 0; sy < 4; ++sy) {
+        for (int sx = 0; sx < 4; ++sx) {
+            const auto color = sample((x + (sx + .5F) / 4) * scale, (y + (sy + .5F) / 4) * scale);
+            if (!color)
+                continue;
+            red += (color >> IM_COL32_R_SHIFT) & 255U;
+            green += (color >> IM_COL32_G_SHIFT) & 255U;
+            blue += (color >> IM_COL32_B_SHIFT) & 255U;
+            ++covered;
+        }
+    }
+    const auto weight = std::max(covered, 1U);
+    out.push_back(static_cast<std::uint8_t>(red / weight));
+    out.push_back(static_cast<std::uint8_t>(green / weight));
+    out.push_back(static_cast<std::uint8_t>(blue / weight));
+    out.push_back(static_cast<std::uint8_t>((covered * 255 + 8) / 16));
+}
+
+template <typename Sample> IconPixels render_icons(Sample sample)
+{
+    IconPixels pixels;
+    for (std::size_t i = 0; i < icon_sizes.size(); ++i) {
+        const auto size = icon_sizes[i];
+        const float scale = 64.0F / static_cast<float>(size);
+        pixels[i].reserve(size * size * 4);
+        for (unsigned y = 0; y < size; ++y)
+            for (unsigned x = 0; x < size; ++x)
+                append_icon_pixel(pixels[i], static_cast<float>(x), static_cast<float>(y), scale,
+                                  sample);
+    }
+    return pixels;
+}
+
+auto icon_views(const IconPixels& pixels)
+{
+    std::array<WindowIconImage, icon_sizes.size()> views;
+    for (std::size_t i = 0; i < views.size(); ++i)
+        views[i] = {icon_sizes[i], pixels[i]};
+    return views;
+}
+} // namespace
+
+std::span<const WindowIconImage>
+viewer_window_icon([[maybe_unused]] const ViewerFrameContext& state)
+{
+    // Each immutable pixel set outlives its views and is built only on first use.
+    static const auto pixels = render_icons(sample_monogram);
+    static const auto views = icon_views(pixels);
+    return views;
+}
+
+namespace {
+
+void build_about_header(const ViewerFrameContext& state, const char* subtitle)
+{
+    const float em = ImGui::GetFontSize();
+    const float size = em * 3.6F;
+    const auto origin = ImGui::GetCursorScreenPos();
+    ImDrawList& draw = *ImGui::GetWindowDrawList();
+    const ImVec2 end{origin.x + size, origin.y + size};
+    draw.AddRectFilled(origin, end, badge_blue, em * .4F);
+    const auto text = ImGui::CalcTextSize("E3");
+    draw.AddText({origin.x + (size - text.x) * .5F, origin.y + (size - text.y) * .5F}, badge_ink,
+                 "E3");
+    ImGui::Dummy({size, size});
+    if (ImGui::GetContentRegionAvail().x > em * 20)
+        ImGui::SameLine(0, em);
+    ImGui::BeginGroup();
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.3F);
+    ImGui::TextUnformatted(state.product.name.data());
+    ImGui::PopFont();
+    ImGui::Text("Version %s", state.product.version.data());
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", subtitle);
+    ImGui::PopStyleColor();
+    ImGui::EndGroup();
+    ImGui::Spacing();
+}
+
+void build_about_intro(const ViewerFrameContext& state)
+{
+    build_about_header(state, "glTF visualization and inspection");
+    ImGui::TextWrapped("Explore glTF and GLB scenes, inspect materials and geometry, "
+                       "measure distances and save models.");
 }
 
 void build_about_property_row(const char* label, const char* value)
@@ -163,79 +330,66 @@ void build_about_property_row(const char* label, const char* value)
     ImGui::TextUnformatted(value);
 }
 
+void build_about_properties(const ViewerProductInfo& product)
+{
+    constexpr ImGuiTableFlags table_flags =
+        ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerV;
+    if (ImGui::BeginTable("##AboutProperties", 2, table_flags)) {
+        ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed,
+                                ImGui::GetFontSize() * 8);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+        build_about_property_row("PRODUCT", product.name.data());
+        build_about_property_row("MODEL FORMAT", "glTF 2.0 / GLB");
+        build_about_property_row("GRAPHICS", "OpenGL 4.1 core");
+#if defined(_WIN32)
+        build_about_property_row("PLATFORM", "Windows");
+#elif defined(__APPLE__)
+        build_about_property_row("PLATFORM", "macOS");
+#else
+        build_about_property_row("PLATFORM", "Linux / Unix");
+#endif
+        build_about_property_row("LICENSE", "MIT");
+        ImGui::EndTable();
+    }
+}
+} // namespace
+
 void build_about_window(ViewerFrameContext& state)
 {
+    const char* title = state.product.about_title.data();
     if (state.shell.show_about) {
-        ImGui::OpenPopup("About Elf3D");
+        ImGui::OpenPopup(title);
         state.shell.show_about = false;
     }
+    if (!ImGui::IsPopupOpen(title))
+        return;
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const ImVec2 center{viewport->WorkPos.x + viewport->WorkSize.x * 0.5F,
-                        viewport->WorkPos.y + viewport->WorkSize.y * 0.5F};
-    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2{0.5F, 0.5F});
+    const float width = std::min(ImGui::GetFontSize() * 30, viewport->WorkSize.x * .94F);
+    ImGui::SetNextWindowPos(viewport->GetWorkCenter(), ImGuiCond_Appearing, {.5F, .5F});
     ImGui::SetNextWindowViewport(viewport->ID);
-    ImGui::SetNextWindowSize(ImVec2{640.0F, 540.0F}, ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize({width, 0});
+    ImGui::SetNextWindowSizeConstraints({width, 0}, {width, viewport->WorkSize.y * .94F});
     push_professional_dialog_style();
     constexpr ImGuiWindowFlags flags =
-        ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoResize;
-    if (ImGui::BeginPopupModal("About Elf3D", nullptr, flags)) {
-        if (ImGui::BeginChild("##AboutHero", ImVec2{0.0F, 118.0F}, true,
-                              ImGuiWindowFlags_NoScrollbar)) {
-            const ImVec2 origin = ImGui::GetWindowPos();
-            const ImVec2 badge_min{origin.x + 18.0F, origin.y + 18.0F};
-            const ImVec2 badge_max{badge_min.x + 72.0F, badge_min.y + 72.0F};
-            ImDrawList* draw_list = ImGui::GetWindowDrawList();
-            draw_list->AddRectFilled(badge_min, badge_max, IM_COL32(27, 105, 164, 255), 8.0F);
-            draw_list->AddRect(badge_min, badge_max, IM_COL32(91, 183, 238, 255), 8.0F, 0, 2.0F);
-            const ImVec2 badge_text_size = ImGui::CalcTextSize("E3");
-            draw_list->AddText(ImVec2{badge_min.x + (72.0F - badge_text_size.x) * 0.5F,
-                                      badge_min.y + (72.0F - badge_text_size.y) * 0.5F},
-                               IM_COL32(244, 249, 252, 255), "E3");
-            ImGui::SetCursorPos(ImVec2{110.0F, 20.0F});
-            ImGui::TextColored(ImVec4{0.455F, 0.725F, 0.900F, 1.00F}, "ELF3D");
-            ImGui::SetCursorPosX(110.0F);
-            ImGui::Text("Version %s", ELF3D_VERSION);
-            ImGui::SetCursorPosX(110.0F);
-            ImGui::TextDisabled("Professional glTF visualization and inspection");
-        }
-        ImGui::EndChild();
-        ImGui::Spacing();
-        ImGui::TextWrapped("Open glTF/GLB models, navigate, inspect and measure geometry, "
-                           "and save models with the current supported writer.");
+        ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_AlwaysAutoResize;
+    if (ImGui::BeginPopupModal(title, nullptr, flags)) {
+        build_about_intro(state);
         ImGui::Separator();
-
-        constexpr ImGuiTableFlags table_flags =
-            ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerV;
-        if (ImGui::BeginTable("##AboutProperties", 2, table_flags)) {
-            ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed, 170.0F);
-            ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
-            build_about_property_row("PRODUCT", "Elf3D Viewer");
-            build_about_property_row("MODEL FORMAT", "glTF 2.0 / GLB");
-            build_about_property_row("GRAPHICS", "OpenGL 4.1 core");
-#if defined(_WIN32)
-            build_about_property_row("PLATFORM", "Windows");
-#elif defined(__APPLE__)
-            build_about_property_row("PLATFORM", "macOS");
-#else
-            build_about_property_row("PLATFORM", "Linux / Unix");
-#endif
-            build_about_property_row("LICENSE", "MIT");
-            ImGui::EndTable();
-        }
+        build_about_properties(state.product);
         ImGui::Spacing();
         if (ImGui::CollapsingHeader("Build details")) {
             ImGui::Text("Dear ImGui %s (%s)", ImGui::GetVersion(), ELF3D_IMGUI_BRANCH);
             ImGui::TextWrapped("Dear ImGui revision: %s", ELF3D_IMGUI_COMMIT_SHA);
         }
         ImGui::Separator();
-        const float close_width = 118.0F;
+        const float close_width = ImGui::GetFontSize() * 5.5F;
         ImGui::SetCursorPosX(
             std::max(ImGui::GetCursorPosX(),
                      ImGui::GetWindowWidth() - close_width - ImGui::GetStyle().WindowPadding.x));
-        if (ImGui::Button("Close", ImVec2{close_width, 0.0F}) || state.interaction.escape_pressed) {
+        if (ImGui::Button("Close", ImVec2{close_width, 0.0F}) || state.interaction.escape_pressed)
             ImGui::CloseCurrentPopup();
-        }
         ImGui::EndPopup();
     }
     pop_professional_dialog_style();
@@ -260,16 +414,17 @@ void draw_help_shortcuts()
     ImGui::TableSetupColumn("Input", ImGuiTableColumnFlags_WidthStretch, 1);
     ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch, 2);
     ImGui::TableHeadersRow();
+    help_shortcut("Right-click a tool or view", "Tool or view options");
+    help_shortcut("Click in Navigate or Select", "Set the orbit center");
     help_shortcut("Left drag", "Orbit");
     help_shortcut("Space or a movement key + left drag", "Turn at the current camera position");
     help_shortcut("X + left drag / middle drag", "Pan (right drag pans more slowly)");
     help_shortcut("Z + left drag / mouse wheel", "Dolly");
     help_shortcut("W/S, A/D, Q/E", "Move forward/back, sideways, or along world Y");
     help_shortcut("F / Shift+F / Home", "Fit visible content / Frame Selected / Reset camera");
-    help_shortcut("Shift+S / M", "Select tool / Measure Distance tool");
-    help_shortcut("Ctrl+click in 3D View",
-                  "Replace selection; Ctrl+Shift+click toggles membership");
-    help_shortcut("Shift+click in 3D View", "Hide the visible geometry under the pointer");
+    help_shortcut("N / Shift+S / M", "Navigation / Selection / Measure Mode");
+    help_shortcut("Ctrl+click in Select", "Replace selection; Ctrl+Shift+click toggles membership");
+    help_shortcut("Shift+click in Select", "Hide the visible geometry under the pointer");
     help_shortcut("Click / Ctrl+click / Shift+click in browser",
                   "Replace / toggle / range selection");
     help_shortcut("Arrow keys, Home/End in browser", "Navigate rows; Shift extends the range");
@@ -332,7 +487,8 @@ void draw_help_diagnostics(const ViewerFrameContext& state)
 }
 } // namespace
 
-void build_help_window(ViewerFrameContext& state)
+void build_help_window(ViewerFrameContext& state, const SceneSession& scene,
+                       const Viewport& viewport)
 {
     if (!state.shell.help_topic)
         return;
@@ -351,6 +507,7 @@ void build_help_window(ViewerFrameContext& state)
             break;
         case ViewerHelpTopic::diagnostics:
             ImGui::SeparatorText("Diagnostics");
+            build_additional_diagnostics(state, scene, viewport);
             draw_help_diagnostics(state);
             break;
         }

@@ -64,6 +64,11 @@ namespace elf3d::viewer {
         return command_failed(layout.error());
     capture_visualization_settings(runtime.rendering);
     runtime.preferences.visualization = runtime.rendering.visualization;
+    runtime.preferences.tool_displays = runtime.shell.tool_displays;
+    auto& workspace = runtime.preferences.workspace;
+    workspace.status_bar = runtime.shell.show_status_bar;
+    workspace.vsync = runtime.rendering.vsync_enabled;
+    workspace.render_scale = runtime.rendering.diagnostic_render_scale_percent;
     const auto saved =
         request_viewer_preferences_save(runtime.preferences, std::move(layout).value());
     return saved ? ViewerCommandCompletion{} : command_failed(saved.error());
@@ -75,11 +80,9 @@ namespace elf3d::viewer {
     const auto reset = request_viewer_preferences_reset(runtime.preferences);
     if (!reset)
         return command_failed(reset.error());
-    runtime.rendering.visualization = runtime.preferences.visualization;
-    restore_visualization_settings(runtime.rendering);
+    if (const auto applied = apply_viewer_workspace(runtime); !applied)
+        return command_failed(applied.error());
     runtime.rendering.backface_culling_enabled = true;
-    runtime.rendering.diagnostic_render_scale_percent = 100;
-    runtime.rendering.vsync_enabled = true;
     apply_browser_preferences(runtime.hierarchy.browser, runtime.preferences.browser_presentation);
     runtime.hierarchy.browser.objects.material_filter.reset();
     runtime.hierarchy.browser.meshes.material_filter.reset();
@@ -150,7 +153,7 @@ execute_command(ViewerAssembly& runtime, const SetBackfaceCullingCommand& comman
 execute_command(ViewerAssembly& runtime, const ActivateViewerToolCommand& command) noexcept
 {
     runtime.tools.activate(command.tool);
-    return {};
+    return command_result(apply_tool_navigation(runtime.shell, *runtime.viewport, command.tool));
 }
 
 [[nodiscard]] ViewerCommandCompletion execute_command(ViewerAssembly& runtime,

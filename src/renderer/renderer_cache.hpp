@@ -26,11 +26,34 @@ struct Renderer::Resources final {
     std::unique_ptr<CacheState> cache;
 };
 
+struct Renderer::PreparedDraw final {
+    std::size_t mesh_index = 0;
+    EntityId entity;
+    MeshId source_mesh;
+    std::optional<PrimitiveId> source_primitive;
+    bool matches(const ViewportOutline& outline) const noexcept
+    {
+        if (const auto* mesh = std::get_if<MeshId>(&outline.target))
+            return source_mesh == *mesh;
+        if (const auto* id = std::get_if<EntityId>(&outline.target))
+            return entity == *id;
+        const auto* primitive = std::get_if<PrimitiveId>(&outline.target);
+        return primitive && source_primitive == *primitive;
+    }
+    bool document_mesh = false;
+    std::array<std::size_t, graphics::material_texture_count> texture_indices{};
+    std::array<std::size_t, graphics::material_texture_count> image_indices{};
+    std::array<bool, graphics::material_texture_count> document_images{};
+    std::array<bool, graphics::material_texture_count> has_textures{};
+    std::uint64_t material_identity = 0;
+    graphics::DrawIndexedDescription description;
+};
+
 struct Renderer::DrawPacket {
     bool lit_textures_prepared = false;
     bool has_tangent_basis = false;
     std::uint32_t texcoord_mask = 0;
-    std::uint64_t canonical_mesh_identity = 0;
+    MeshId source_mesh;
     std::size_t mesh_index = 0;
     bool document_mesh = false;
     std::array<std::size_t, graphics::material_texture_count> texture_indices{};
@@ -88,6 +111,24 @@ struct Renderer::CacheState {
     };
     using MeshEntries = std::map<std::size_t, MeshEntry>;
     using ImageEntries = std::map<std::size_t, ImageEntry>;
+
+    // Retain CPU capacity between submissions. No borrowed handles or spans
+    // survive the call, including when a viewport or its scene is retired.
+    struct SurfaceBuffers {
+        std::vector<PreparedDraw> prepared;
+        std::vector<graphics::StaticMesh*> meshes;
+        std::vector<graphics::DrawIndexedDescription> descriptions;
+        std::vector<std::array<graphics::Texture2D*, graphics::material_texture_count>> textures;
+        void reset_submission() noexcept
+        {
+            prepared.clear();
+            meshes.clear();
+            descriptions.clear();
+            textures.clear();
+        }
+    };
+    SurfaceBuffers buffers;
+    std::vector<RenderItem> items;
 
     struct SceneEntry {
         [[nodiscard]] GraphicsRetirementPhase retirement_phase() const noexcept;

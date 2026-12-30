@@ -44,7 +44,7 @@ void apply_elf3d_style(GLFWwindow* window, const detail::ContextOptions& options
     if (!loaded_font) {
         ImFontConfig font_config;
         font_config.SizePixels = requested_font_size;
-        io.Fonts->AddFontDefault(&font_config);
+        io.Fonts->AddFontDefaultVector(&font_config);
     }
 
     ImGuiStyle& style = ImGui::GetStyle();
@@ -101,9 +101,9 @@ void apply_elf3d_style(GLFWwindow* window, const detail::ContextOptions& options
     colors[ImGuiCol_ResizeGripActive] = ImVec4{1.00F, 1.00F, 1.00F, 0.90F};
     colors[ImGuiCol_Tab] = ImVec4{0.88F, 0.88F, 0.88F, 1.00F};
     colors[ImGuiCol_TabHovered] = ImVec4{1.00F, 1.00F, 1.00F, 1.00F};
-    colors[ImGuiCol_TabActive] = ImVec4{1.00F, 1.00F, 1.00F, 1.00F};
-    colors[ImGuiCol_TabUnfocused] = ImVec4{0.88F, 0.88F, 0.88F, 1.00F};
-    colors[ImGuiCol_TabUnfocusedActive] = ImVec4{0.91F, 0.91F, 0.91F, 1.00F};
+    colors[ImGuiCol_TabSelected] = ImVec4{1.00F, 1.00F, 1.00F, 1.00F};
+    colors[ImGuiCol_TabDimmed] = ImVec4{0.88F, 0.88F, 0.88F, 1.00F};
+    colors[ImGuiCol_TabDimmedSelected] = ImVec4{0.91F, 0.91F, 0.91F, 1.00F};
     colors[ImGuiCol_DockingPreview] = ImVec4{0.75F, 1.00F, 1.00F, 0.55F};
     colors[ImGuiCol_DockingEmptyBg] = ImVec4{1.00F, 1.00F, 1.00F, 1.00F};
     colors[ImGuiCol_TextSelectedBg] = ImVec4{1.00F, 1.00F, 1.00F, 1.00F};
@@ -227,7 +227,7 @@ ImFont* load_font(std::string_view path_utf8, float logical_size_pixels, float d
         }
         ImFontConfig config;
         config.SizePixels = requested_size;
-        return io.Fonts->AddFontDefault(&config);
+        return io.Fonts->AddFontDefaultVector(&config);
     } catch (const std::bad_alloc&) {
         fatal_imgui_allocation_failure();
     } catch (...) {

@@ -4,23 +4,36 @@
 
 #include "input_collector.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace elf3d {
 namespace app::detail {
 
-struct WindowTitleRequest final {
-    std::optional<std::string> value;
+struct WindowIconPixels {
+    int size;
+    std::vector<std::uint8_t> rgba8;
+};
+
+struct WindowRequests final {
+    static constexpr std::size_t max_icon_images = 16;
+    std::optional<std::string> title;
+    std::vector<WindowIconPixels> icon;
+    bool dark_title_bar = false;
+
+    [[nodiscard]] Result<void> set_icon(std::span<const WindowIconImage> images) noexcept;
 };
 
 struct ApplicationServices final {
     Engine& engine;
     InteractionArbiter& interaction_arbiter;
     const GraphicsContextSnapshot& graphics_context;
-    WindowTitleRequest& window_title_request;
+    WindowRequests& window_requests;
 };
 
 struct ApplicationFrame final {

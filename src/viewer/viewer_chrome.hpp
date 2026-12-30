@@ -26,6 +26,8 @@ struct ToolbarBuildContext {
     ViewerToolbarObservation* observation = nullptr;
 };
 
+void command_menu_item(const char* label, const char* shortcut, const ViewerCommand& command,
+                       ViewerCommandDispatcher& commands, bool selected = false);
 void build_main_menu(const ToolbarBuildContext& build);
 void build_toolbar(const ToolbarBuildContext& context);
 [[nodiscard]] ImGuiID build_main_dockspace(ViewerFrameContext& state);

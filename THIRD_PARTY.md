@@ -7,7 +7,7 @@ runtime assets retain their own licenses and notices.
 | --- | --- | --- | --- |
 | GLM | 1.0.3 | Happy Bunny or MIT | `third_party/glm/copying.txt` |
 | GLAD | 2.0.8 | MIT and generated-file notices | `third_party/glad/LICENSE.txt` |
-| Dear ImGui | docking revision `036bf939b6f8d74ad76bcf926b757c56e68c54ff` | MIT | `third_party/imgui/LICENSE.txt` |
+| Dear ImGui | docking revision `b8287e786bd5003f5c9f6e41949a2bf9f66ed819` | MIT | `third_party/imgui/LICENSE.txt` |
 | GLFW | 3.4 | zlib/libpng | `third_party/glfw/LICENSE.md` |
 | cgltf | 1.15 | MIT | `third_party/cgltf/LICENSE` |
 | MikkTSpace | commit `3e895b49d05ea07e4c2133156cfa94369e19e409` | zlib | `third_party/mikktspace/LICENSE.txt` |

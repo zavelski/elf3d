@@ -1,5 +1,6 @@
 #include "viewer_rendering_controls.hpp"
 #include "viewer_color.hpp"
+#include "viewer_ui.hpp"
 #include "viewer_viewport.hpp"
 
 #include <imgui.h>
@@ -11,6 +12,12 @@
 
 namespace elf3d::viewer {
 namespace {
+
+void slider_tooltip(const char* text)
+{
+    if (!ImGui::IsItemActive() && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        ImGui::SetTooltip("%s", text);
+}
 
 [[nodiscard]] const char* tone_mapping_name(ToneMappingMode mode) noexcept
 {
@@ -29,7 +36,7 @@ void build_tone_mapping_control(DisplayTransform& display)
     } else if (display.tone_mapping == ToneMappingMode::none) {
         selected = 2;
     }
-    if (!ImGui::Combo("Tone mapping", &selected, modes.data(), static_cast<int>(modes.size()))) {
+    if (!parameter_combo("Tone mapping", &selected, modes.data(), static_cast<int>(modes.size()))) {
         return;
     }
     if (selected == 1) {
@@ -101,7 +108,7 @@ void solid_surface_controls(VisualizationSettings& current)
     constexpr std::array<const char*, 5> colors{"Uniform", "Material factor", "Object", "Mesh",
                                                 "Material"};
     int color = static_cast<int>(surface.color_source);
-    if (ImGui::Combo("Color source", &color, colors.data(), static_cast<int>(colors.size())))
+    if (parameter_combo("Color source", &color, colors.data(), static_cast<int>(colors.size())))
         surface.color_source = static_cast<SurfaceColorSource>(color);
     if (surface.color_source == SurfaceColorSource::uniform) {
         std::array<float, 4> value{surface.color.red, surface.color.green, surface.color.blue, 1};
@@ -115,11 +122,13 @@ void solid_surface_controls(VisualizationSettings& current)
 void inspection_light_controls(VisualizationSettings& current)
 {
     ImGui::Checkbox("Camera-relative light", &current.style.surface.camera_relative_light);
-    ImGui::SliderFloat("Ambient", &current.lighting.ambient_intensity, 0, 1);
-    ImGui::SliderFloat("Directional", &current.lighting.diffuse_intensity, 0, 2);
+    parameter_slider("Ambient", current.lighting.ambient_intensity, {0, 1, .35F});
+    parameter_slider("Directional", current.lighting.diffuse_intensity, {0, 2, .65F});
     std::array direction{current.lighting.direction.x, current.lighting.direction.y,
                          current.lighting.direction.z};
-    if (ImGui::DragFloat3("Light direction", direction.data(), .01F, -1, 1)) {
+    ImGui::TextUnformatted("Light direction");
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::DragFloat3("##direction", direction.data(), .01F, -1, 1)) {
         const float length =
             direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2];
         if (length > 1e-8F)
@@ -134,7 +143,7 @@ void unlit_controls(VisualizationSettings& current)
         return;
     ImGui::TextWrapped(
         "Neutral displays base color directly. Imported custom exposure/tone is retained here.");
-    ImGui::SliderFloat("Exposure", &current.display.exposure_ev, -4, 4, "%.2f EV");
+    parameter_slider("Exposure", current.display.exposure_ev, {-4, 4, 0}, "%.2f EV");
     build_tone_mapping_control(current.display);
     if (ImGui::Button("Reset Neutral Display"))
         current.display = {0, ToneMappingMode::none};
@@ -153,14 +162,14 @@ void edge_controls(VisualizationSettings& current)
     orientation_color("Edge color", edge.color);
     if (edge.color != before)
         current.custom_edge = true;
-    ImGui::SliderFloat("Edge width", &current.edge_width_logical, .5F, 4.F, "%.2f UI px");
-    ImGui::SliderFloat("Edge opacity", &edge.opacity, 0.F, 1.F);
+    parameter_slider("Edge width", current.edge_width_logical, {.5F, 4.F, 1.25F}, "%.2f UI px");
+    parameter_slider("Edge opacity", edge.opacity,
+                     {0.F, 1.F, VisualizationSettings{}.style.wireframe.opacity});
     ImGui::Checkbox("Fade dense triangles", &edge.density_fading);
 }
 void wire_controls(VisualizationSettings& current, VisualizationPreset preset)
 {
-    const bool topology =
-        preset == VisualizationPreset::solid_wireframe || preset == VisualizationPreset::wireframe;
+    const bool topology = is_wireframe(preset);
     if (!topology && preset <= VisualizationPreset::solid)
         ImGui::Checkbox("Triangle edges", &current.style.wireframe.enabled);
     if (topology || current.style.wireframe.enabled)
@@ -168,8 +177,8 @@ void wire_controls(VisualizationSettings& current, VisualizationPreset preset)
     if (preset == VisualizationPreset::wireframe) {
         ImGui::Checkbox("Show hidden edges", &current.style.wireframe.show_hidden_edges);
         if (current.style.wireframe.show_hidden_edges)
-            ImGui::SliderFloat("Hidden edge opacity", &current.style.wireframe.hidden_opacity, 0,
-                               1);
+            parameter_slider("Hidden edge opacity", current.style.wireframe.hidden_opacity,
+                             {0, 1, .15F});
     }
 }
 void orientation_controls(VisualizationSettings& current)
@@ -186,7 +195,7 @@ void normal_controls(VisualizationSettings& current)
 {
     int space = static_cast<int>(current.style.normal_space);
     constexpr std::array<const char*, 2> names{"World space", "View space"};
-    if (ImGui::Combo("Normal space", &space, names.data(), 2))
+    if (parameter_combo("Normal space", &space, names.data(), 2))
         current.style.normal_space = static_cast<NormalSpace>(space);
     bool face = current.style.surface.normals == SurfaceNormals::face;
     if (ImGui::Checkbox("Face normals", &face))
@@ -201,9 +210,10 @@ void checker_controls(VisualizationSettings& current)
     auto& checker = current.style.checker;
     int coordinates = static_cast<int>(checker.coordinates);
     constexpr std::array<const char*, 3> names{"UV0", "UV1", "Base-color authored mapping"};
-    if (ImGui::Combo("Coordinates", &coordinates, names.data(), 3))
+    if (parameter_combo("Coordinates", &coordinates, names.data(), 3))
         checker.coordinates = static_cast<CheckerCoordinates>(coordinates);
-    ImGui::DragFloat("Cells per UV unit", &checker.frequency, .1F, .01F, 4096.F);
+    parameter_slider("Cells per UV unit", checker.frequency,
+                     {.01F, 4096.F, VisualizationSettings{}.style.checker.frequency}, "%.2f", .1F);
     orientation_color("Light cells", checker.light);
     orientation_color("Dark cells", checker.dark);
     orientation_color("Missing UV", checker.missing);
@@ -224,7 +234,7 @@ void lightmap_controls(VisualizationSettings& current, const ViewerFrameContext&
     constexpr std::array<const char*, 4> modes{"Auto", "Realtime", "Lightmap Only", "Baked PBR"};
     static_assert(modes.size() == lightmap_mode_names.size());
     int selected = static_cast<int>(environment.lightmap_mode);
-    if (ImGui::Combo("Lightmaps", &selected, modes.data(), static_cast<int>(modes.size())))
+    if (parameter_combo("Lightmaps", &selected, modes.data(), static_cast<int>(modes.size())))
         environment.lightmap_mode = static_cast<LightmapMode>(selected);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
         ImGui::SetTooltip(
@@ -233,11 +243,11 @@ void lightmap_controls(VisualizationSettings& current, const ViewerFrameContext&
             "Lightmap Only shows baked lighting on a white surface.\n"
             "Baked PBR adds reflections and the material's optical properties.");
     if (!state.lightmapped_primitives) {
-        ImGui::TextDisabled("No usable lightmap. Using realtime lighting.");
+        ImGui::TextWrapped("No usable lightmap. Using realtime lighting.");
         return;
     }
     if (environment.lightmap_mode == LightmapMode::realtime) {
-        ImGui::TextDisabled("Ignoring baked lighting.");
+        ImGui::TextWrapped("Ignoring baked lighting.");
         return;
     }
     ImGui::TextWrapped("Baked lighting on %llu primitives. Only realtime surfaces use SSAO.",
@@ -252,10 +262,8 @@ void lightmap_controls(VisualizationSettings& current, const ViewerFrameContext&
     if (current.auto_baked_exposure)
         ImGui::Text("Baked exposure  %.1f EV", suggested.value_or(0.F));
     else
-        ImGui::SliderFloat("Baked exposure", &current.baked_exposure_ev, -8.F, 8.F, "%.2f EV",
-                           ImGuiSliderFlags_AlwaysClamp);
-    ImGui::SliderFloat("Lightmap intensity", &environment.lightmap_intensity, 0.F, 4.F, "%.2f",
-                       ImGuiSliderFlags_AlwaysClamp);
+        parameter_slider("Baked exposure", current.baked_exposure_ev, {-8.F, 8.F, 0}, "%.2f EV");
+    parameter_slider("Lightmap intensity", environment.lightmap_intensity, {0.F, 4.F, 1}, "%.2f");
     if (uses_baked_reflections(environment.lightmap_mode)) {
         ImGui::SeparatorText("Environment reflections");
         ImGui::TextWrapped("Mapped surfaces reflect the selected environment. Other surfaces also "
@@ -267,11 +275,8 @@ void lightmap_controls(VisualizationSettings& current, const ViewerFrameContext&
 void preset_controls(VisualizationSettings& current, VisualizationPreset preset,
                      const ViewerFrameContext& state)
 {
-    if (preset == VisualizationPreset::wireframe) {
-        ImGui::TextWrapped("Only visible triangle edges. Surfaces write depth and match the "
-                           "background; picking stays geometric.");
+    if (preset == VisualizationPreset::wireframe)
         return;
-    }
     if (preset == VisualizationPreset::solid || preset == VisualizationPreset::solid_wireframe) {
         solid_surface_controls(current);
         inspection_light_controls(current);
@@ -291,28 +296,80 @@ void preset_controls(VisualizationSettings& current, VisualizationPreset preset,
     else
         unlit_controls(current);
 }
+VisualizationPreset wireframe_controls(ViewerRenderingState& rendering, VisualizationPreset preset)
+{
+    auto& view = rendering.visualization;
+    bool fill = preset == VisualizationPreset::solid_wireframe;
+    if (ImGui::Checkbox("Solid fill", &fill)) {
+        view.wireframe_solid_fill = fill;
+        if (is_wireframe(view.active))
+            apply_visualization_preset(rendering, view.wireframe_preset());
+        return view.wireframe_preset();
+    }
+    return preset;
+}
+
+void reset_preset(ViewerRenderingState& rendering, VisualizationPreset preset)
+{
+    auto& view = rendering.visualization;
+    view.presets[static_cast<std::size_t>(preset)] = default_visualization_settings(preset);
+    if (!is_wireframe(preset))
+        return;
+
+    const auto other = preset == VisualizationPreset::wireframe
+                           ? VisualizationPreset::solid_wireframe
+                           : VisualizationPreset::wireframe;
+    view.presets[static_cast<std::size_t>(other)] = default_visualization_settings(other);
+    view.wireframe_solid_fill = true;
+    if (is_wireframe(view.active))
+        view.select(view.wireframe_preset());
+}
+VisualizationPreset choose_variant(ViewerFrameContext& state, VisualizationPreset preset)
+{
+    auto& view = state.rendering.visualization;
+    const auto variants = view.variants(preset);
+    if (variants[0] == variants[1]) {
+        ImGui::TextUnformatted(visualization_catalog[static_cast<std::size_t>(preset)].name.data());
+    } else {
+        for (const auto variant : variants) {
+            if (variant != variants.front())
+                ImGui::SameLine();
+            const auto label = visualization_catalog[static_cast<std::size_t>(variant)].name;
+            if (ImGui::RadioButton(label.data(), preset == variant) && preset != variant) {
+                if (visualization_slot(view.active) == visualization_slot(variant))
+                    apply_visualization_preset(state.rendering, variant);
+                else
+                    view.remember(variant);
+                preset = variant;
+            }
+        }
+    }
+    return preset;
+}
 } // namespace
 void build_mode_options(ViewerFrameContext& state, VisualizationPreset preset)
 {
     if (!valid_visualization_preset(preset))
         return;
     capture_visualization_settings(state.rendering);
+    preset = choose_variant(state, preset);
+    if (is_wireframe(preset))
+        preset = wireframe_controls(state.rendering, preset);
     const auto index = static_cast<std::size_t>(preset);
     auto& current = state.rendering.visualization.presets[index];
-    const auto& info = visualization_catalog[index];
-    ImGui::TextUnformatted(info.name.data());
-    ImGui::TextWrapped("%s", info.description.data());
+    ImGui::TextWrapped("%s", visualization_catalog[index].description.data());
     if (preset != state.rendering.visualization.active)
-        ImGui::TextDisabled("Editing this preset without changing the active view.");
+        ImGui::TextWrapped("Editing this preset without changing the active view.");
     if (color_control("Background", current.background))
         current.custom_background = true;
     preset_controls(current, preset, state);
     wire_controls(current, preset);
+    const bool active = preset == state.rendering.visualization.active;
     if (ImGui::Button("Reset This Preset"))
-        current = default_visualization_settings(preset);
+        reset_preset(state.rendering, preset);
     resolve_visualization_theme(
         state.rendering, state.presentation.applied_appearance.value_or(ViewerAppearance{}).theme);
-    if (preset == state.rendering.visualization.active)
+    if (active)
         restore_visualization_settings(state.rendering);
 }
 
@@ -325,35 +382,35 @@ void build_lighting_controls(VisualizationSettings& current, const ViewerFrameCo
     lightmap_controls(current, state);
     int environment = static_cast<int>(current.environment_preset);
     constexpr const char* names[] = {"Gothic Palace", "Studio", "Design Interior"};
-    if (ImGui::Combo("Environment", &environment, names, IM_ARRAYSIZE(names)))
+    if (parameter_combo("Environment", &environment, names, IM_ARRAYSIZE(names)))
         current.environment_preset = static_cast<EnvironmentPreset>(environment);
 
-    ImGui::SliderFloat("Environment intensity", &current.environment.intensity, 0.0F, 4.0F, "%.2f");
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
-        ImGui::SetTooltip("Controls reflections on baked surfaces and both fill and reflections on "
-                          "realtime surfaces.");
-    }
+    parameter_slider("Environment intensity", current.environment.intensity,
+                     {0.0F, 4.0F, EnvironmentLighting{}.intensity}, "%.2f");
+    slider_tooltip("Controls reflections on baked surfaces and both fill\n"
+                   "and reflections on realtime surfaces.");
     float rotation_degrees = current.environment.rotation_radians * 57.2957795131F;
-    if (ImGui::SliderFloat("Environment rotation", &rotation_degrees, -180.0F, 180.0F,
-                           "%.1f deg")) {
+    if (parameter_slider("Environment rotation", rotation_degrees, {-180.0F, 180.0F, 0},
+                         "%.1f deg")) {
         current.environment.rotation_radians = rotation_degrees * 0.01745329252F;
     }
     if (uses_baked_reflections(current.environment.lightmap_mode) && state.lightmapped_primitives)
         ImGui::SeparatorText("Realtime lighting");
     std::array<float, 3> direction{current.lighting.direction.x, current.lighting.direction.y,
                                    current.lighting.direction.z};
-    if (ImGui::DragFloat3("Light direction", direction.data(), 0.01F, -1.0F, 1.0F)) {
+    ImGui::TextUnformatted("Light direction");
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::DragFloat3("##direction", direction.data(), 0.01F, -1.0F, 1.0F)) {
         current.lighting.direction = {direction[0], direction[1], direction[2]};
     }
-    ImGui::SliderFloat("Light intensity", &current.lighting.diffuse_intensity, 0.0F, 10.0F, "%.2f");
-    ImGui::SliderFloat("Legacy ambient", &current.lighting.ambient_intensity, 0.0F, 2.0F, "%.2f");
-    ImGui::SliderFloat("Ambient Occlusion", &current.environment.screen_space_ao_strength, 0.0F,
-                       1.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Soft contact shadows on realtime surfaces. Baked lighting already "
-                          "includes occlusion.");
-    ImGui::SliderFloat("Realtime exposure", &current.display.exposure_ev, -8.0F, 8.0F, "%.2f EV",
-                       ImGuiSliderFlags_AlwaysClamp);
+    parameter_slider("Light intensity", current.lighting.diffuse_intensity, {0.0F, 10.0F, 3},
+                     "%.2f");
+    parameter_slider("Legacy ambient", current.lighting.ambient_intensity, {0.0F, 2.0F, 0}, "%.2f");
+    parameter_slider("Ambient Occlusion", current.environment.screen_space_ao_strength,
+                     {0.0F, 1.0F, EnvironmentLighting{}.screen_space_ao_strength}, "%.2f");
+    slider_tooltip("Soft contact shadows on realtime surfaces.\n"
+                   "Baked lighting already includes occlusion.");
+    parameter_slider("Realtime exposure", current.display.exposure_ev, {-8.0F, 8.0F, 0}, "%.2f EV");
     ImGui::Separator();
     build_tone_mapping_control(current.display);
     if (ImGui::Button("Reset Lighting")) {

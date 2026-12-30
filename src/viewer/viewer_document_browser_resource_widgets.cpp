@@ -45,7 +45,7 @@ void draw_resource_visibility(BrowserPanelContext& context, const BrowserRow& ro
                                                              : BrowserResourceAction::show);
     visibility_mark(state);
     ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    if (browser_tooltip_ready())
         ImGui::SetTooltip(
             "All Active Instances of this resource, in the current view.\n"
             "Half pupil: mixed. Hollow pupil: excluded by object visibility or isolation.\n"

@@ -217,6 +217,11 @@ The framework owns the complete native lifecycle, including hidden utility
 applications. The Runtime SDK exposes no public Engine factory or native
 texture presentation interface.
 
+Set `ApplicationOptions::initially_maximized` to request a maximized visible
+window at creation. The default is false. Hidden launches ignore the option.
+`ApplicationContext::window_maximized()` reports the window state at startup
+and shutdown. Minimizing preserves the last normal or maximized state.
+
 Set `ApplicationOptions::force_d24_depth_buffer` before calling
 `run_application()` to request the conventional D24 viewport depth buffer.
 The default selects a mode from driver capabilities. An environment value of
@@ -227,6 +232,25 @@ viewport mode. The snapshot's `depth_bits` describes the window framebuffer.
 `ApplicationUpdateContext::set_window_title()` copies a nonempty UTF-8 title
 without embedded NUL and applies it after the update succeeds. The input string
 may expire immediately after the call; failed updates do not publish requests.
+
+`ApplicationOptions::dark_title_bar` requests a dark caption before the
+window is first shown. `ApplicationUpdateContext::set_dark_title_bar()`
+updates this preference after a successful frame update. Pass `false` to
+restore the desktop colors. On Windows the framework applies the caption
+and text colors when supported, respecting high contrast. Other platforms
+retain their native title bar.
+
+`ApplicationOptions::window_icon` supplies alternate sizes of the same icon
+before the window is shown. Leave it empty for the platform default. Keep the
+descriptors and their pixels alive through `run_application()`. A custom icon
+contains 1 to 16 `WindowIconImage` values. Each is a square of 1 to 1024 pixels
+per side with tightly packed top-down RGBA8 rows and straight alpha.
+
+`ApplicationUpdateContext::set_window_icon()` takes the same image format and
+copies it before returning. The last valid request takes effect after a
+successful update. Invalid sizes or byte counts return `invalid_argument`
+and leave any queued request intact. The desktop selects the sizes it uses
+where window icons are supported.
 
 `Viewport::isolate_entities(scene, roots)` copies validated Scene-owned roots
 and displays their subtree union, subject to normal Scene visibility. Empty
@@ -659,6 +683,23 @@ An interaction region registered with `enabled = false` receives empty routed
 input. Finalization releases that region's focus and active capture with
 `focus_loss`, and requests against it are rejected. This lets a modal suspend
 viewport navigation without passing its mouse or keyboard gestures through.
+
+An optional `NavigationInput::orientation` sets an absolute orbit pose in
+radians when navigation is enabled. It takes precedence over incremental
+movement in this update. Zero faces +Z. Positive pitch looks up and its
+inclusive range is [−π/2, π/2]. Yaw controls the camera right axis even at
+a pole. Finite yaw wraps to one turn. Invalid angles return
+`invalid_viewport_input`. The update retains the projection, orbit distance
+and the image position of a picked examine point. See `look_down` in
+`examples/picking_and_selection.cpp`.
+
+`ViewportRenderOptions::outline` requests transient feedback for an entity,
+a retained mesh or a retained primitive. Supply an ID from the rendered
+scene or its document. Only an entity can include descendants. Resource
+targets include all matching visible instances. Width is in target pixels
+in (0, 16], and RGB is display-linear in [0, 1]. The framework copies the
+request. Omitting it on the next render clears the contour. Neither picking
+nor this preview modifies selection. See `preview_hit` in the same example.
 
 `Viewport::update_navigation()` accepts the six movement flags in
 `NavigationInput` whenever `region_focused` is true and navigation is enabled.

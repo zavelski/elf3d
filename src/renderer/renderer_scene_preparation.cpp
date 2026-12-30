@@ -302,10 +302,10 @@ Result<SceneResourceWork> Renderer::finish_scene_primitive(const scene::Storage&
         return primitive.error();
     item.lightmapped = primitive.value().material_view.lightmap_intensity.has_value();
     RenderStatistics statistics;
-    const auto packet_index = cached_draw_packet_index(scene, item, statistics);
-    if (!packet_index)
-        return packet_index.error();
-    auto& packet = mutable_draw_packet(scene, item, packet_index.value());
+    const auto cached = cached_draw_packet(scene, item, statistics);
+    if (!cached)
+        return cached.error();
+    auto& packet = *cached.value();
     std::uint64_t uploads = 0;
     const auto textures = prepare_draw_textures(scene, primitive.value(), packet, uploads, true);
     if (!textures)

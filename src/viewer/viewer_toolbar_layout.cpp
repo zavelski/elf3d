@@ -14,45 +14,49 @@ float required_width(const ViewerToolbarLayout& layout, float button, float spac
     const unsigned file = static_cast<unsigned>(layout.open) + static_cast<unsigned>(layout.save);
     const unsigned camera = layout.camera ? 2 : 0;
     const unsigned view =
-        (layout.modes_expanded ? static_cast<unsigned>(visualization_preset_count) : 2U);
+        !layout.visualization
+            ? 0U
+            : (layout.modes_expanded ? static_cast<unsigned>(visualization_mode_count) : 2U);
     const unsigned groups = static_cast<unsigned>(file != 0) + static_cast<unsigned>(camera != 0) +
-                            static_cast<unsigned>(layout.tools != 0) + 1 +
-                            static_cast<unsigned>(layout.processing);
+                            static_cast<unsigned>(layout.tools != 0) +
+                            static_cast<unsigned>(view != 0) + static_cast<unsigned>(layout.more);
     float width = group_width(file, button, spacing) + group_width(camera, button, spacing) +
                   group_width(layout.tools, button, spacing) + group_width(view, button, spacing);
-    if (layout.processing) {
-        const unsigned icons = layout.stages_expanded ? 8 : 3;
-        width += icons * (button + spacing) + layout.progress_width;
-    }
-    return width + (groups - 1) * layout.gap;
+    if (layout.more)
+        width += button;
+    return width + (groups > 1 ? groups - 1 : 0) * layout.gap;
 }
-} // namespace
-ViewerToolbarLayout measure_viewer_toolbar(ViewerToolbarMetrics metrics, bool processing)
+ViewerToolbarLayout preferred_layout(ViewerToolbarMetrics metrics, ToolbarGroups groups)
 {
-    const float available = metrics.available, button = metrics.button;
-    const float spacing = metrics.spacing, em = metrics.em;
+    const auto button = metrics.button;
     ViewerToolbarLayout layout;
     layout.gap = button * 0.5F;
-    layout.progress_width = 12 * em;
-    layout.processing = processing;
+    layout.open = layout.save = groups.file;
+    layout.camera = groups.camera;
+    layout.tools = groups.tools ? 3U : 0U;
+    layout.visualization = groups.visualization;
+    layout.more = !groups.file || !groups.camera || !groups.tools || !groups.visualization;
+    return layout;
+}
+} // namespace
+ViewerToolbarLayout measure_viewer_toolbar(ViewerToolbarMetrics metrics, ToolbarGroups groups)
+{
+    const float available = metrics.available, button = metrics.button;
+    const float spacing = metrics.spacing;
+    auto layout = preferred_layout(metrics, groups);
     if (required_width(layout, button, spacing) <= available)
         return layout;
     layout.gap = std::max(spacing * 2, button * 0.25F);
-    layout.progress_width =
-        std::max(6 * em, layout.progress_width -
-                             std::max(0.0F, required_width(layout, button, spacing) - available));
     if (required_width(layout, button, spacing) <= available)
         return layout;
+    layout.more = true;
     layout.camera = false;
     if (required_width(layout, button, spacing) <= available)
         return layout;
     layout.modes_expanded = false;
     if (required_width(layout, button, spacing) <= available)
         return layout;
-    layout.stages_expanded = false;
-    if (required_width(layout, button, spacing) <= available)
-        return layout;
-    layout.tools = 1;
+    layout.tools = groups.tools ? 1U : 0U;
     layout.save = false;
     if (required_width(layout, button, spacing) <= available)
         return layout;

@@ -3,11 +3,13 @@
 
 #include <elf3d/assets.h>
 #include <elf3d/graphics.h>
+#include <elf3d/model_ids.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <variant>
 
 namespace elf3d {
 
@@ -198,6 +200,16 @@ struct SelectionHighlight {
     bool operator==(const SelectionHighlight&) const = default;
 };
 
+// Transient feedback on visible surfaces. A resource identifies all of its
+// visible instances. Entity descendants are included only when requested.
+struct ViewportOutline {
+    std::variant<EntityId, MeshId, PrimitiveId> target;
+    bool include_descendants = false;
+    float width_pixels = 1.5F;
+    Float3 linear_color{0.01F, 0.55F, 1.0F};
+    bool operator==(const ViewportOutline&) const = default;
+};
+
 struct ViewportRenderOptions {
     std::optional<EntityHighlight> highlight;
     // Applies to the Viewport's selected canonical primitive instances. Every
@@ -209,6 +221,7 @@ struct ViewportRenderOptions {
     // Applies to selected entity roots and their renderable subtree union.
     std::optional<SelectionHighlight> entity_selection_highlight;
     RenderStyleOptions style;
+    std::optional<ViewportOutline> outline;
 
     [[nodiscard]] bool operator==(const ViewportRenderOptions& other) const noexcept
     {
@@ -219,7 +232,7 @@ struct ViewportRenderOptions {
                overlay_markers.size() == other.overlay_markers.size() &&
                shading_mode == other.shading_mode &&
                entity_selection_highlight == other.entity_selection_highlight &&
-               style == other.style;
+               style == other.style && outline == other.outline;
     }
 };
 

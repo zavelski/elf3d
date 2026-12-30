@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <utility>
@@ -175,33 +177,81 @@ void selection_heading(DocumentView document, const BrowserSelectionKey& key)
     }
 }
 
+void property_value(const char* label, const char* value)
+{
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::TextWrapped("%s", label);
+    ImGui::TableNextColumn();
+    const float offset = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(value).x;
+    if (offset > 0)
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + offset);
+    ImGui::PushID(label);
+    if (ImGui::Selectable(value))
+        ImGui::SetClipboardText(value);
+    ImGui::PopID();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        ImGui::SetTooltip("Click to copy %s", value);
+}
+
 void summary_properties(const BrowserSelectionSummary& summary)
 {
-    ImGui::Text("Unique meshes: %llu; primitives: %llu",
-                static_cast<unsigned long long>(summary.meshes),
-                static_cast<unsigned long long>(summary.primitives));
-    ImGui::Text("Unique vertices: %llu", static_cast<unsigned long long>(summary.vertices));
-    ImGui::Text("Unique triangles: %llu", static_cast<unsigned long long>(summary.triangles));
-    ImGui::Text("Active object instances: %llu",
-                static_cast<unsigned long long>(summary.active_instances));
-    ImGui::Text("Active canonical primitive instances: %llu",
-                static_cast<unsigned long long>(summary.active_primitive_instances));
-    ImGui::Text("Instantiated triangles: %llu",
-                static_cast<unsigned long long>(summary.instantiated_triangles));
-    ImGui::TextWrapped(
-        "Counts include hidden active instances; material draw groups are not duplicate geometry.");
+    if (!ImGui::BeginTable("Geometry", 2, ImGuiTableFlags_RowBg))
+        return;
+    ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 1.55F);
+    ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 1.F);
+    const auto number = [](const char* label, std::uint64_t value) {
+        property_value(label, std::to_string(value).c_str());
+    };
+    number("Meshes", summary.meshes);
+    number("Primitives", summary.primitives);
+    number("Vertices", summary.vertices);
+    number("Triangles", summary.triangles);
+    number("Active instances", summary.active_instances);
+    number("Primitive instances", summary.active_primitive_instances);
+    number("Instanced triangles", summary.instantiated_triangles);
     constexpr std::array names{"Normals", "UV0", "UV1", "Vertex colors", "Tangents"};
     for (std::size_t index = 0; index < names.size(); ++index) {
         const unsigned flag = 1U << index;
-        ImGui::Text("%s: %s", names[index],
-                    summary.primitives == 0           ? "Not applicable"
-                    : (summary.all_attributes & flag) ? "Present"
-                    : (summary.any_attributes & flag) ? "Mixed"
-                                                      : "Missing");
+        property_value(names[index], summary.primitives == 0           ? "-"
+                                     : (summary.all_attributes & flag) ? "+ Present"
+                                     : (summary.any_attributes & flag) ? "~ Mixed"
+                                                                       : "- Missing");
     }
+    ImGui::EndTable();
+    ImGui::TextWrapped("Counts include hidden active instances. Shared geometry is counted once.");
     if (summary.runtime_geometry)
-        ImGui::TextWrapped(
-            "Geometry totals cover Document resources; runtime-only geometry is separate.");
+        ImGui::TextWrapped("Runtime-only geometry is separate.");
+}
+
+void texture_sample(const ImageView& image)
+{
+    // Bounded point samples from an already resident image. Never decode or retain document data
+    // here.
+    if (image.format != PixelFormat::rgba8_unorm || !image.width || !image.height ||
+        image.pixels.size() / 4 / image.width < image.height)
+        return;
+    const auto pos = ImGui::GetCursorScreenPos();
+    constexpr unsigned samples = 24;
+    const float extent = ImGui::GetFontSize() * 3;
+    const float scale = extent / static_cast<float>(std::max(image.width, image.height));
+    const ImVec2 size{image.width * scale, image.height * scale};
+    ImGui::Dummy(size);
+    if (!ImGui::IsItemVisible())
+        return;
+    auto* draw = ImGui::GetWindowDrawList();
+    for (unsigned y = 0; y < samples; ++y) {
+        const auto row = static_cast<std::size_t>(image.height) * y / samples;
+        for (unsigned x = 0; x < samples; ++x) {
+            const auto col = static_cast<std::size_t>(image.width) * x / samples;
+            const auto pixel = image.pixels.subspan(4 * (image.width * row + col), 4);
+            draw->AddRectFilled(
+                {pos.x + size.x * x / samples, pos.y + size.y * y / samples},
+                {pos.x + (x + 1) * size.x / samples, pos.y + (y + 1) * size.y / samples},
+                IM_COL32(std::to_integer<unsigned>(pixel[0]), std::to_integer<unsigned>(pixel[1]),
+                         std::to_integer<unsigned>(pixel[2]), 255));
+        }
+    }
 }
 
 void texture_properties(DocumentView document, const char* role, TextureId id,
@@ -215,13 +265,15 @@ void texture_properties(DocumentView document, const char* role, TextureId id,
     ImGui::Text("%s: texture %llu, UV%u", role, static_cast<unsigned long long>(id.debug_value()),
                 mapping.texcoord_set);
     const auto image = document.image(texture.value().description.image);
-    if (image)
-        ImGui::TextDisabled("Image %llu: %u x %u",
-                            static_cast<unsigned long long>(image.value().id.debug_value()),
-                            image.value().width, image.value().height);
+    if (image) {
+        texture_sample(image.value());
+        ImGui::Text("Image %llu: %u x %u",
+                    static_cast<unsigned long long>(image.value().id.debug_value()),
+                    image.value().width, image.value().height);
+    }
     const auto& t = mapping.transform;
-    ImGui::TextDisabled("Offset %.3g, %.3g; scale %.3g, %.3g; rotation %.3g rad", t.offset.x,
-                        t.offset.y, t.scale.x, t.scale.y, t.rotation_radians);
+    ImGui::TextWrapped("Offset %.3g, %.3g; scale %.3g, %.3g; rotation %.3g rad", t.offset.x,
+                       t.offset.y, t.scale.x, t.scale.y, t.rotation_radians);
 }
 
 void select_material_primitives(const InspectionContext& context, MaterialId material)
@@ -438,11 +490,11 @@ bool draw_browser_properties(ViewerFrameContext& frame, const SceneSession& scen
     const auto scope = std::to_string(scene.scene->id().debug_value());
     ImGui::PushID(scope.c_str());
     const auto count = selection.browser_selection().size();
-    ImGui::Text("%zu selected %s", count,
-                selection.browser_domain() == BrowserSelectionDomain::resources
-                    ? "resources - all active instances"
-                    : "objects");
-    ImGui::TextDisabled("Read-only inspection");
+    ImGui::TextWrapped("%zu selected %s", count,
+                       selection.browser_domain() == BrowserSelectionDomain::resources
+                           ? "resources - all active instances"
+                           : "objects");
+    ImGui::TextUnformatted("Read-only inspection");
     if (count == 1)
         selection_heading(*document, *primary);
     if (state.inspected_material) {

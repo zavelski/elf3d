@@ -362,7 +362,8 @@ Result<RenderList> build_render_list(const scene::Storage& scene_storage, Entity
 }
 
 Result<RenderList> build_render_list(const scene::Storage& scene_storage, EntityId camera,
-                                     Extent2D extent, const RenderListFilters& filters)
+                                     Extent2D extent, const RenderListFilters& filters,
+                                     std::vector<RenderItem> storage)
 {
     const auto camera_description = render_camera_description(scene_storage, camera);
     if (!camera_description)
@@ -378,6 +379,7 @@ Result<RenderList> build_render_list(const scene::Storage& scene_storage, Entity
     }
 
     RenderList list;
+    list.items.swap(storage);
     list.view_matrix = camera_frame.value().view;
     list.projection_matrix = camera_frame.value().projection;
     list.camera_world_position = camera_frame.value().position;

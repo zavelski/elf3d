@@ -4,6 +4,12 @@
 #include <graphics/pipeline_preparation.h>
 
 namespace elf3d::backend::opengl::device_detail {
+void upload_indexed_frame_uniforms(const PipelineView& pipeline,
+                                   const graphics::DrawIndexedDescription& description) noexcept;
+void upload_texture_mapping_uniforms(const UniformLocations& uniforms,
+                                     const graphics::DrawIndexedDescription& description) noexcept;
+void upload_indexed_clipping_uniforms(const UniformLocations& uniforms,
+                                      const graphics::DrawIndexedDescription& description) noexcept;
 enum class ShaderUniformInterface : std::uint8_t {
     pbr,
     unbound,

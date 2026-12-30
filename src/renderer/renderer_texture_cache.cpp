@@ -270,4 +270,15 @@ Result<std::size_t> Renderer::cached_texture(SceneId scene_id,
     }
 }
 
+graphics::Texture2D& Renderer::texture(SceneId scene_id, bool document_image,
+                                       std::size_t image_index,
+                                       std::size_t variant_index) const noexcept
+{
+    const CacheState::SceneEntry& scene_cache = cache_->scene(scene_id);
+    const auto& images = document_image ? scene_cache.document_images : scene_cache.images;
+    const auto found = images.find(image_index);
+    ELF3D_ASSERT(found != images.end() && variant_index < found->second.variants.size());
+    return *found->second.variants[variant_index].texture;
+}
+
 } // namespace elf3d::renderer

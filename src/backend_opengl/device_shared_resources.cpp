@@ -5,7 +5,7 @@ bool DisplayResolveResources::valid() const noexcept
 {
     return program != 0 && vertex_array != 0 && texture_uniform >= 0 && exposure_uniform >= 0 &&
            tone_mapping_uniform >= 0 && background_color_uniform >= 0 &&
-           background_fixed_uniform >= 0;
+           background_fixed_uniform >= 0 && outline_mask >= 0 && outline >= 0;
 }
 bool OcclusionProgram::valid() const noexcept
 {

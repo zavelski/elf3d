@@ -258,11 +258,17 @@ void write_settings(std::ostream& output, std::string_view id,
         output << channel << ' ';
     output << settings.custom_background << '\n';
 }
-void read_active(VisualizationState& state, std::string_view id)
+void read_choice(VisualizationState& state, std::string_view id, bool active)
 {
     for (std::size_t index = 0; index < visualization_catalog.size(); ++index)
-        if (id == visualization_catalog[index].id)
-            state.active = static_cast<VisualizationPreset>(index);
+        if (id == visualization_catalog[index].id) {
+            const auto preset = static_cast<VisualizationPreset>(index);
+            if (active)
+                state.select(preset);
+            else if (visualization_slot(preset) != visualization_slot(state.active))
+                state.remember(preset);
+            return;
+        }
 }
 bool read_preset_group(std::istream& input, VisualizationPreset preset, std::string_view group,
                        VisualizationSettings& candidate)
@@ -302,6 +308,12 @@ void write_visualization_preferences(std::ostream& output, const VisualizationSt
     records << std::setprecision(std::numeric_limits<float>::max_digits10);
     records << "visualization_active_v2="
             << visualization_catalog[static_cast<std::size_t>(state.active)].id << '\n';
+    for (const auto preset : state.modes()) {
+        if (preset != state.active && state.alternate(preset) != preset)
+            records << "visualization_variant="
+                    << visualization_catalog[static_cast<std::size_t>(preset)].id << '\n';
+    }
+    records << "wireframe_solid_fill=" << state.wireframe_solid_fill << '\n';
     for (std::size_t index = 0; index < state.presets.size(); ++index)
         write_settings(records, visualization_catalog[index].id, state.presets[index]);
     output << records.str();
@@ -309,9 +321,19 @@ void write_visualization_preferences(std::ostream& output, const VisualizationSt
 bool read_visualization_preference(VisualizationState& state, std::string_view line)
 {
     constexpr std::string_view active = "visualization_active_v2=";
+    constexpr std::string_view variant = "visualization_variant=";
+    if (line.starts_with(variant)) {
+        read_choice(state, line.substr(variant.size()), false);
+        return true;
+    }
     constexpr std::string_view record = "visualization_v2.";
+    if (line == "wireframe_solid_fill=1" || line == "wireframe_solid_fill=0") {
+        if (!is_wireframe(state.active))
+            state.wireframe_solid_fill = line.back() == '1';
+        return true;
+    }
     if (line.starts_with(active)) {
-        read_active(state, line.substr(active.size()));
+        read_choice(state, line.substr(active.size()), true);
         return true;
     }
     if (!line.starts_with(record))

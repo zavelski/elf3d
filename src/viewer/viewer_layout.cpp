@@ -14,7 +14,8 @@
 
 namespace elf3d::viewer {
 namespace {
-constexpr std::string_view header = "; Elf3D layout version=2\n";
+constexpr std::string_view header = "; Elf3D layout version=3\n";
+constexpr std::string_view inspector_header = "; Elf3D layout version=2\n";
 constexpr std::string_view previous_header = "; Elf3D layout version=1\n";
 constexpr std::string_view old_header = "; Elf3D layout version=0\n";
 constexpr std::size_t maximum_layout_bytes = 1024 * 1024;
@@ -77,7 +78,9 @@ void rename_window(std::string& text, std::string_view before, std::string_view 
         return migrated.error();
     }
     ImGui::LoadIniSettingsFromMemory(migrated.value().data(), migrated.value().size());
-    shell.migrate_legacy_inspector_layout = !text.starts_with(header);
+    shell.migrate_information_layout = !text.starts_with(header);
+    shell.migrate_legacy_inspector_layout =
+        shell.migrate_information_layout && !text.starts_with(inspector_header);
     shell.layout_read_only = false;
     return {};
 }
@@ -111,6 +114,22 @@ void rename_window(std::string& text, std::string_view before, std::string_view 
     return {};
 }
 
+void migrate_information_dock(ViewerShellState& shell, ImGuiID dockspace)
+{
+    const bool missing_lower = shell.dock_right_bottom_id == dockspace ||
+                               shell.dock_right_bottom_id == shell.dock_center_id;
+    const auto* info = ImGui::FindWindowSettingsByID(ImHashStr("Model Information"));
+    // Move only the old default central tab. Preserve explicit floating and custom docks.
+    if (shell.migrate_information_layout && (!info || (info->DockId == shell.dock_center_id))) {
+        if (missing_lower)
+            shell.dock_right_bottom_id = shell.dock_right_id;
+        ImGui::DockBuilderDockWindow("Model Information", shell.dock_right_bottom_id);
+        ImGui::DockBuilderFinish(dockspace);
+    } else if (info && info->DockId && info->DockId != shell.dock_center_id && missing_lower) {
+        shell.dock_right_bottom_id = info->DockId;
+    }
+}
+
 void migrate_legacy_inspector(ViewerShellState& shell, ImGuiID dockspace)
 {
     if (!shell.migrate_legacy_inspector_layout || shell.dock_right_id == shell.dock_center_id ||
@@ -123,8 +142,7 @@ void migrate_legacy_inspector(ViewerShellState& shell, ImGuiID dockspace)
     const ImGuiID lower =
         ImGui::DockBuilderSplitNode(browser, ImGuiDir_Down, 0.32F, nullptr, &browser);
     ImGui::DockBuilderDockWindow("Scene Browser", browser);
-    for (const auto* name :
-         std::array{"Rendering", "Properties", "Measurement", "Navigation Settings"})
+    for (const auto* name : std::array{"Model Information", "Properties", "Measurement"})
         ImGui::DockBuilderDockWindow(name, lower);
     ImGui::DockBuilderFinish(dockspace);
     shell.dock_right_id = browser;
@@ -162,6 +180,8 @@ Result<std::string> migrate_viewer_layout(std::string_view text)
     }
     if (text.starts_with(header)) {
         text.remove_prefix(header.size());
+    } else if (text.starts_with(inspector_header)) {
+        text.remove_prefix(inspector_header.size());
     } else if (text.starts_with(previous_header)) {
         text.remove_prefix(previous_header.size());
     } else if (text.starts_with(old_header)) {
@@ -222,6 +242,8 @@ void adopt_saved_viewer_layout(ViewerShellState& shell, ImGuiID dockspace) noexc
     shell.dock_layout_initialized = true;
     shell.apply_dock_layout = false;
     migrate_legacy_inspector(shell, dockspace);
+    migrate_information_dock(shell, dockspace);
+    shell.migrate_information_layout = false;
     shell.migrate_legacy_inspector_layout = false;
 }
 } // namespace elf3d::viewer

@@ -1,6 +1,18 @@
 #include <glad/gl.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#include <dwmapi.h>
+#pragma comment(lib, "dwmapi.lib")
+#endif
 
 #include <elf3d/app/application.h>
 #include <elf3d/core/assert.h>
@@ -17,6 +29,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -217,17 +230,57 @@ struct OwnedGraphicsContextSnapshot final {
     return {};
 }
 
+void apply_title_bar([[maybe_unused]] GLFWwindow* window, [[maybe_unused]] bool dark) noexcept
+{
+#if defined(_WIN32)
+    HIGHCONTRASTW contrast{};
+    contrast.cbSize = sizeof(contrast);
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, &contrast, 0) &&
+        (contrast.dwFlags & HCF_HIGHCONTRASTON))
+        dark = false;
+
+    const HWND handle = glfwGetWin32Window(window);
+    const BOOL immersive = dark ? TRUE : FALSE;
+    const COLORREF caption = dark ? RGB(24, 24, 24) : DWMWA_COLOR_DEFAULT;
+    const COLORREF text = dark ? RGB(242, 242, 242) : DWMWA_COLOR_DEFAULT;
+    // Explicit colors also cover a dark application on a light Windows desktop.
+    // Older desktops can ignore unsupported attributes without blocking startup.
+    DwmSetWindowAttribute(handle, DWMWA_USE_IMMERSIVE_DARK_MODE, &immersive, sizeof(immersive));
+    DwmSetWindowAttribute(handle, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+    DwmSetWindowAttribute(handle, DWMWA_TEXT_COLOR, &text, sizeof(text));
+#endif
+}
+
+[[nodiscard]] bool needs_deferred_show(const ApplicationOptions& options) noexcept
+{
+    return options.initial_visibility == ApplicationWindowVisibility::visible &&
+           (!options.window_icon.empty() || options.dark_title_bar);
+}
+
 void configure_window(const ApplicationOptions& options) noexcept
 {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_VISIBLE, options.initial_visibility == ApplicationWindowVisibility::visible
-                                     ? GLFW_TRUE
-                                     : GLFW_FALSE);
+    const bool visible = options.initial_visibility == ApplicationWindowVisibility::visible;
+    glfwWindowHint(GLFW_VISIBLE, visible && !needs_deferred_show(options) ? GLFW_TRUE : GLFW_FALSE);
+    glfwWindowHint(GLFW_MAXIMIZED, visible && options.initially_maximized ? GLFW_TRUE : GLFW_FALSE);
 #if defined(__APPLE__)
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
 #endif
+}
+
+void apply_window_icon(GLFWwindow* window, app::detail::WindowRequests& requests) noexcept
+{
+    if (requests.icon.empty())
+        return;
+    std::array<GLFWimage, app::detail::WindowRequests::max_icon_images> images{};
+    int count = 0;
+    for (auto& image : requests.icon)
+        images[count++] = {image.size, image.size, image.rgba8.data()};
+    // GLFW copies the pixels and owns both native icons until replacement or teardown.
+    glfwSetWindowIcon(window, count, images.data());
+    requests.icon.clear();
 }
 
 [[nodiscard]] Result<Window> create_window(const ApplicationOptions& options)
@@ -237,6 +290,11 @@ void configure_window(const ApplicationOptions& options) noexcept
         return valid.error();
     }
 
+    app::detail::WindowRequests initial;
+    if (!options.window_icon.empty()) {
+        if (const auto copied = initial.set_icon(options.window_icon); !copied)
+            return copied.error();
+    }
     configure_window(options);
 
     const std::string owned_title{options.title};
@@ -248,6 +306,11 @@ void configure_window(const ApplicationOptions& options) noexcept
                      "The Elf3D application framework could not create an OpenGL 4.1 window"};
     }
 
+    apply_window_icon(window.get(), initial);
+    if (options.dark_title_bar)
+        apply_title_bar(window.get(), true);
+    if (needs_deferred_show(options))
+        glfwShowWindow(window.get());
     glfwMakeContextCurrent(window.get());
     if (glfwGetCurrentContext() != window.get()) {
         return Error{ErrorCode::graphics_context_unavailable,
@@ -267,6 +330,7 @@ class ApplicationUiContext::Impl final {
         const Scene* scene = nullptr;
         EntityId camera;
         std::optional<EntityHighlight> highlight;
+        std::optional<ViewportOutline> outline;
         std::optional<SelectionHighlight> primitive_highlight;
         std::optional<SelectionHighlight> entity_selection_highlight;
         std::vector<OverlayLineSegment> overlay_lines;
@@ -295,6 +359,7 @@ class ApplicationUiContext::Impl final {
         request.scene = &scene;
         request.camera = camera;
         request.highlight = options.highlight;
+        request.outline = options.outline;
         request.primitive_highlight = options.primitive_highlight;
         request.entity_selection_highlight = options.entity_selection_highlight;
         request.overlay_lines.assign(options.overlay_lines.begin(), options.overlay_lines.end());
@@ -315,6 +380,7 @@ class ApplicationUiContext::Impl final {
             }
             ViewportRenderOptions options;
             options.highlight = request.highlight;
+            options.outline = request.outline;
             options.primitive_highlight = request.primitive_highlight;
             options.entity_selection_highlight = request.entity_selection_highlight;
             options.overlay_lines = request.overlay_lines;
@@ -452,12 +518,13 @@ struct ApplicationRunnerResources final {
 class ApplicationRunner final {
   public:
     ApplicationRunner(const ApplicationRunnerResources& resources,
-                      PresentationMode presentation_mode) noexcept
+                      const ApplicationOptions& options) noexcept
         : window_(&resources.window), engine_(&resources.engine),
           imgui_context_(&resources.imgui_context), input_collector_(&resources.input_collector),
-          graphics_context_(&resources.graphics_context), presentation_mode_(presentation_mode),
-          application_(&resources.application)
+          graphics_context_(&resources.graphics_context),
+          presentation_mode_(options.presentation_mode), application_(&resources.application)
     {
+        window_requests_.dark_title_bar = options.dark_title_bar;
     }
 
     [[nodiscard]] Result<int> run() noexcept
@@ -471,7 +538,8 @@ class ApplicationRunner final {
         ApplicationFrame frame;
         frame.window = snapshot_window(window_);
         const ApplicationServices current_services = services();
-        ApplicationContext startup_context{frame, current_services};
+        ApplicationContext startup_context{frame, current_services,
+                                           input_collector_->window_maximized()};
         const Result<void> started = application_->start(startup_context);
         if (!started) {
             interaction_arbiter_.cancel_all(InteractionCancellationReason::shutdown);
@@ -491,7 +559,7 @@ class ApplicationRunner final {
     [[nodiscard]] ApplicationServices services() noexcept
     {
         return ApplicationServices{*engine_, interaction_arbiter_, *graphics_context_,
-                                   window_title_request_};
+                                   window_requests_};
     }
 
     [[nodiscard]] ApplicationFrame
@@ -511,7 +579,8 @@ class ApplicationRunner final {
 
     [[nodiscard]] Result<bool> update_application(const ApplicationFrame& frame) noexcept
     {
-        window_title_request_.value.reset();
+        const bool previous_dark = window_requests_.dark_title_bar;
+        window_requests_.title.reset();
         const ApplicationServices current_services = services();
         ApplicationUpdateContext update_context{frame, current_services};
         if (glfwWindowShouldClose(window_) != GLFW_FALSE) {
@@ -532,9 +601,12 @@ class ApplicationRunner final {
         }
 
         apply_presentation_mode(update_context.requested_presentation_mode());
-        if (const auto& title = window_title_request_.value; title) {
+        if (const auto& title = window_requests_.title; title) {
             glfwSetWindowTitle(window_, title->c_str());
         }
+        apply_window_icon(window_, window_requests_);
+        if (window_requests_.dark_title_bar != previous_dark)
+            apply_title_bar(window_, window_requests_.dark_title_bar);
         if (update_context.exit_requested()) {
             finish_interaction_frame();
             return false;
@@ -617,7 +689,8 @@ class ApplicationRunner final {
         synchronize_pointer_capture();
         frame.window = snapshot_window(window_);
         const ApplicationServices current_services = services();
-        ApplicationContext shutdown_context{frame, current_services};
+        ApplicationContext shutdown_context{frame, current_services,
+                                            input_collector_->window_maximized()};
         application_->stop(shutdown_context);
     }
 
@@ -646,7 +719,7 @@ class ApplicationRunner final {
     Application* application_ = nullptr;
     ApplicationUiContext::Impl render_queue_;
     InteractionArbiter interaction_arbiter_;
-    app::detail::WindowTitleRequest window_title_request_;
+    app::detail::WindowRequests window_requests_;
     InputSnapshot current_input_;
     std::optional<ApplicationFrameStatistics> previous_frame_statistics_;
     std::uint64_t completed_frame_count_ = 0;
@@ -705,7 +778,7 @@ Result<int> run_application(const ApplicationOptions& options, Application& appl
 
         const app::detail::ApplicationRunnerResources resources{
             *window, *engine, *imgui_context, input_collector, graphics_context.view, application};
-        app::detail::ApplicationRunner runner{resources, options.presentation_mode};
+        app::detail::ApplicationRunner runner{resources, options};
         Result<int> result = runner.run();
 
         // The application has released its objects in stop. The Engine is

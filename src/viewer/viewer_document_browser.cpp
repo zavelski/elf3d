@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <string>
 
 namespace elf3d::viewer {
@@ -117,10 +118,8 @@ void draw_populated_projection(BrowserPanelContext& context, BrowserProjection& 
     draw_browser_controls(context, projection, resources);
     if (projection.primitive_list)
         draw_browser_resource_filters(context, projection);
-    if (projection.phase != BrowserProjection::Phase::complete) {
-        ImGui::TextDisabled("Updating list...");
-    }
-    if (projection.visible.empty()) {
+    if (projection.visible.empty() && projection.phase == BrowserProjection::Phase::complete &&
+        !projection.dirty) {
         draw_browser_empty(context, BrowserContentState::no_matches, resources);
         if (ImGui::SmallButton("Clear Filters"))
             clear_browser_filters(projection);
@@ -185,9 +184,15 @@ void commit_reveal(BrowserPanelContext& context, BrowserProjection& projection, 
     state.reveal.reset();
     state.requested_mesh_tab = resources;
     projection.bulk_expansion.reset();
+    const BrowserFilterSnapshot previous{projection.search, projection.filter,
+                                         projection.visibility_filter, projection.material_filter,
+                                         projection.scroll};
     if (clear_obstructing_browser_filters(projection, state, *context.scene.scene,
-                                          *state.reveal_row))
+                                          *state.reveal_row)) {
+        projection.previous_filters = previous;
         state.reveal_notice = "Reveal cleared filters that excluded this item.";
+    }
+    projection.path_row = state.scroll_row;
 }
 
 BrowserProjection& selected_projection(DocumentBrowserState& state, bool resources)
@@ -264,6 +269,33 @@ void apply_browser_selection_requests(BrowserPanelContext& context,
     apply_requests(context, projection, io, resources);
 }
 
+void restore_position(BrowserProjection& projection, const DocumentBrowserState& state, float step)
+{
+    if (!projection.dirty && projection.phase == BrowserProjection::Phase::complete) {
+        if (projection.restore_scroll) {
+            ImGui::SetScrollY(*projection.restore_scroll);
+            projection.restore_scroll.reset();
+        } else if (projection.top_row && !state.scroll_to && !projection.match_index &&
+                   *projection.top_row < projection.visible_ordinals.size()) {
+            const auto position = projection.visible_ordinals[*projection.top_row];
+            if (position)
+                ImGui::SetScrollY(static_cast<float>(*position) * step +
+                                  std::fmod(projection.scroll, step));
+        }
+        projection.top_row.reset();
+    }
+}
+void track_position(BrowserProjection& projection, float step)
+{
+    projection.scroll = ImGui::GetScrollY();
+    if (projection.dirty || projection.bulk_expansion ||
+        projection.phase != BrowserProjection::Phase::complete) {
+        const auto first = static_cast<std::size_t>(projection.scroll / step);
+        if (first < projection.visible.size())
+            projection.top_row = projection.visible[first];
+    }
+}
+
 void draw_browser_rows(BrowserPanelContext& context, BrowserProjection& projection, bool resources)
 {
     if (!begin_browser_table(context, projection, resources))
@@ -279,9 +311,13 @@ void draw_browser_rows(BrowserPanelContext& context, BrowserProjection& projecti
     apply_browser_selection_requests(context, projection, *io, resources);
     ImGuiListClipper clipper;
     const float height = ImGui::GetFrameHeight();
-    clipper.Begin(count, height + 2 * ImGui::GetStyle().CellPadding.y);
+    const float step = height + 2 * ImGui::GetStyle().CellPadding.y;
+    clipper.Begin(count, step);
+    restore_position(projection, state, step);
+    track_position(projection, step);
     include_anchor(clipper, *io, projection);
     include_revealed(context, projection, resources, clipper);
+    context.frame.interaction.hover.nearest.reset();
     while (clipper.Step()) {
         for (int position = clipper.DisplayStart; position < clipper.DisplayEnd; ++position) {
             draw_browser_row(context, projection,
@@ -290,7 +326,9 @@ void draw_browser_rows(BrowserPanelContext& context, BrowserProjection& projecti
     }
     apply_browser_selection_requests(context, projection, *ImGui::EndMultiSelect(), resources);
     ImGui::PopID();
+    auto& draw = *ImGui::GetWindowDrawList();
     finish_browser_table(projection, resources);
+    draw_hover_row(draw, context.frame.interaction.hover);
 }
 
 namespace {
@@ -438,11 +476,6 @@ void build_document_browser(ViewerFrameContext& frame, SceneSession& scene, View
         return;
     }
     advance_reveal(context);
-    if (!state.reveal_notice.empty()) {
-        ImGui::TextWrapped("%s", state.reveal_notice.c_str());
-        if (ImGui::SmallButton("Dismiss##reveal-notice"))
-            state.reveal_notice.clear();
-    }
     draw_browser_tabs(context);
 }
 } // namespace elf3d::viewer

@@ -36,6 +36,7 @@ struct Options final {
     EnvironmentPreset environment_preset = default_environment_preset;
     elf3d::DisplayTransform display;
     bool validate_material = false;
+    bool verify_selection = false;
 };
 
 struct CaptureScene final {

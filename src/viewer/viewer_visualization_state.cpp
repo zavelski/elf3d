@@ -34,8 +34,7 @@ void restore_visualization_settings(ViewerRenderingState& state) noexcept
 {
     const auto index = static_cast<std::size_t>(state.visualization.active);
     auto& current = state.visualization.presets[index];
-    if (state.visualization.active == VisualizationPreset::solid_wireframe ||
-        state.visualization.active == VisualizationPreset::wireframe)
+    if (is_wireframe(state.visualization.active))
         current.style.wireframe.enabled = true;
     state.lighting = current.lighting;
     state.environment_lighting = current.environment;
@@ -51,7 +50,7 @@ void apply_visualization_preset(ViewerRenderingState& state, VisualizationPreset
     if (!valid_visualization_preset(preset) || state.visualization.active == preset)
         return;
     capture_visualization_settings(state);
-    state.visualization.active = preset;
+    state.visualization.select(preset);
     restore_visualization_settings(state);
 }
 void resolve_visualization_theme(ViewerRenderingState& state, ViewerTheme theme) noexcept

@@ -9,6 +9,7 @@
 #include "viewer_workflow_execution.hpp"
 
 #include <optional>
+#include <string>
 
 namespace elf3d::viewer {
 
@@ -41,11 +42,18 @@ struct ViewerAssembly {
     bool session_replacement_allowed = true;
 };
 
+void capture_context_diagnostics(const GraphicsContextSnapshot& graphics,
+                                 ViewerGraphicsDiagnosticsState& diagnostics);
+[[nodiscard]] ViewerProductInfo viewer_product(const ViewerAssembly& runtime) noexcept;
+[[nodiscard]] std::string viewer_window_title(const ViewerAssembly& runtime);
+[[nodiscard]] Result<void> synchronize_window_title(ViewerAssembly& runtime,
+                                                    ApplicationUpdateContext& context);
 [[nodiscard]] ViewerFrameContext frame_context(ViewerAssembly& runtime) noexcept;
 [[nodiscard]] ViewerWorkflowContext workflow_context(ViewerAssembly& runtime) noexcept;
 [[nodiscard]] Result<void> dispatch_viewer_commands(ViewerAssembly& runtime,
                                                     ViewerCommandDispatcher& commands);
 [[nodiscard]] ViewerCapabilitySnapshot viewer_capabilities(const ViewerAssembly& runtime) noexcept;
+[[nodiscard]] Result<void> apply_viewer_workspace(ViewerAssembly& runtime);
 [[nodiscard]] Result<void> initialize_viewer_engine(ViewerAssembly& runtime, Engine& engine);
 void begin_viewer_frame(ViewerAssembly& runtime) noexcept;
 void capture_frame_sample(ViewerAssembly& runtime, const ApplicationUpdateContext& context);

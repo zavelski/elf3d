@@ -69,11 +69,13 @@ Renderer::Renderer(ConstructionKey, Resources resources) noexcept
 
 Renderer::~Renderer() = default;
 
-Result<bool> Renderer::ensure_pipeline_resources(ShaderPipelineKind kind)
+Result<bool> Renderer::ensure_pipeline_resources(std::size_t slot)
 {
     if (!pipelines_)
         pipelines_ = std::make_unique<PipelineResources>();
-    auto& selected = pipelines_->ready[pipeline_slot(kind)];
+    if (slot >= pipelines_->ready.size())
+        return Error{ErrorCode::invalid_argument, "Unsupported surface shader slot"};
+    auto& selected = pipelines_->ready[slot];
     if (selected)
         return false;
     if (pipelines_->needs_retirement()) {
@@ -82,7 +84,7 @@ Result<bool> Renderer::ensure_pipeline_resources(ShaderPipelineKind kind)
             return cleaned.error();
     }
     while (!selected) {
-        auto step = pipelines_->advance(*device_, kind, {});
+        auto step = pipelines_->advance(*device_, slot, {});
         if (!step) {
             const auto error = step.error();
             const auto cleaned = complete_retirement();
@@ -169,7 +171,8 @@ Result<RenderStatistics> Renderer::execute_render_pass(const scene::Storage& sce
             std::span<const clipping::ClippingFilter, 1>{&execution.clipping_filter.front(), 1},
             opaque_inspection(request.options.shading_mode),
             request.options.shading_mode == RenderShadingMode::standard,
-            device_->depth_convention(), request.environment_lighting.lightmap_mode});
+            device_->depth_convention(), request.environment_lighting.lightmap_mode},
+        std::move(cache_->items));
     if (!list_result) {
         return list_result.error();
     }
@@ -206,6 +209,8 @@ Result<RenderStatistics> Renderer::execute_render_pass(const scene::Storage& sce
         return overlay_result.error();
     }
 
+    pass.list.items.clear();
+    cache_->items = std::move(pass.list.items);
     const double submission_end = device_->monotonic_time_milliseconds();
     pass.statistics.cpu_gl_submission_milliseconds = submission_end - submission_begin;
     pass.statistics.estimated_resident_transmission_bytes = target.transmission_scene_bytes();
@@ -260,37 +265,6 @@ Result<RenderStatistics> Renderer::execute_render_pass(const scene::Storage& sce
 }
 
 namespace {
-[[nodiscard]] ShaderPipelineKind occlusion_variant(ShaderPipelineKind kind) noexcept
-{
-    switch (kind) {
-    case ShaderPipelineKind::core:
-        return ShaderPipelineKind::core_ao;
-    case ShaderPipelineKind::extended:
-        return ShaderPipelineKind::extended_ao;
-    case ShaderPipelineKind::core_edges:
-        return ShaderPipelineKind::core_edges_ao;
-    default:
-        return ShaderPipelineKind::extended_edges_ao;
-    }
-}
-
-void configure_occlusion(const RenderRequest& request, graphics::IndexedBatch& batch)
-{
-    const auto& lighting = request.environment_lighting;
-    if (request.options.shading_mode != RenderShadingMode::standard ||
-        lighting.screen_space_ao_strength <= 0 ||
-        (lighting.intensity <= 0 && request.lighting.ambient_intensity <= 0))
-        return;
-    const auto first = batch.descriptions.begin();
-    const auto optical = std::find_if(first, batch.descriptions.end(),
-                                      [](const auto& draw) { return draw.optical_queue; });
-    if (std::none_of(first, optical,
-                     [](const auto& draw) { return !draw.unlit && !draw.lightmap_intensity; }))
-        return;
-    batch.occlusion_count = static_cast<std::size_t>(optical - first);
-    batch.occlusion_strength = lighting.screen_space_ao_strength;
-}
-
 bool prepare_hidden_edges(std::span<graphics::DrawIndexedDescription> descriptions)
 {
     if (descriptions.empty())
@@ -337,22 +311,22 @@ Renderer::submit_surface_batches(graphics::RenderTarget& target, ShaderPipelineK
     if (!copy_before)
         return copy_before.error();
     graphics::IndexedBatch batch{meshes, descriptions, copy_before.value()};
-    configure_occlusion(pass.request, batch);
-    const auto first_kind = batch.occlusion_count ? occlusion_variant(kind) : kind;
-    if (const auto ready = ensure_pipeline_resources(first_kind); !ready)
+    const auto first_slot = surface_pipeline_slot(pass.request, kind, batch);
+    if (const auto ready = ensure_pipeline_resources(first_slot); !ready)
         return ready.error();
-    auto& pipeline = *pipelines_->ready[pipeline_slot(first_kind)];
+    auto& pipeline = *pipelines_->ready[first_slot];
     graphics::GraphicsPipeline* optical = nullptr;
-    if (batch.occlusion_count) {
+    if (batch.occlusion_strength > 0) {
         statistics.render_passes += 2;
-        statistics.shader_switches += 1;
-        if (batch.occlusion_count < meshes.size()) {
-            if (const auto ready = ensure_pipeline_resources(kind); !ready)
-                return ready.error();
-            optical = pipelines_->ready[pipeline_slot(kind)].get();
-            ++statistics.shader_switches;
-            ++statistics.render_passes;
-        }
+        ++statistics.shader_switches;
+    }
+    if (batch.opaque_count && batch.opaque_count < meshes.size()) {
+        const auto slot = pipeline_slot(kind);
+        if (const auto ready = ensure_pipeline_resources(slot); !ready)
+            return ready.error();
+        optical = pipelines_->ready[slot].get();
+        ++statistics.shader_switches;
+        ++statistics.render_passes;
     }
     const auto visible = device_->draw_indexed_batch(target, pipeline, batch, optical);
     if (!visible)
@@ -362,28 +336,52 @@ Renderer::submit_surface_batches(graphics::RenderTarget& target, ShaderPipelineK
     return submit_hidden_edges(*device_, target, pipeline, {meshes, descriptions, {}}, statistics);
 }
 
-Result<void> Renderer::draw_render_items(const scene::Storage& scene,
-                                         graphics::RenderTarget& target, RenderPass& pass)
+namespace {
+[[nodiscard]] bool uses_environment(RenderShadingMode mode, bool ready) noexcept
 {
-    synchronize_draw_packet_cache(scene);
-    std::vector<PreparedDraw> prepared;
+    return mode == RenderShadingMode::standard && ready;
+}
+[[nodiscard]] bool
+needs_selection_edges(const RenderRequest& request,
+                      std::span<const graphics::DrawIndexedDescription> descriptions)
+{
+    return request.options.shading_mode >= RenderShadingMode::normals &&
+           std::any_of(descriptions.begin(), descriptions.end(),
+                       [](const auto& draw) { return draw.highlight_strength > 0; });
+}
+} // namespace
+Result<void> Renderer::prepare_visible_draws(const scene::Storage& scene, RenderPass& pass,
+                                             std::vector<PreparedDraw>& prepared)
+{
     prepared.reserve(pass.list.items.size());
-    for (const RenderItem& item : pass.list.items) {
+    for (const auto& item : pass.list.items) {
         const Result<void> prepare_result = prepare_render_item(scene, item, pass, prepared);
         if (!prepare_result) {
             return prepare_result.error();
         }
     }
     pass.statistics.material_switches = count_material_switches(prepared);
+    pass.statistics.draw_calls = prepared.size();
+    return {};
+}
 
-    std::vector<graphics::StaticMesh*> meshes;
-    std::vector<graphics::DrawIndexedDescription> descriptions;
-    std::vector<std::array<graphics::Texture2D*, graphics::material_texture_count>> texture_sets;
+Result<void> Renderer::draw_render_items(const scene::Storage& scene,
+                                         graphics::RenderTarget& target, RenderPass& pass)
+{
+    synchronize_draw_packet_cache(scene);
+    auto work = std::move(cache_->buffers);
+    auto& prepared = work.prepared;
+    if (auto result = prepare_visible_draws(scene, pass, prepared); !result)
+        return result.error();
+
+    auto& meshes = work.meshes;
+    auto& descriptions = work.descriptions;
+    auto& texture_sets = work.textures;
     std::array<graphics::TextureCube*, 2> environment_cubemaps{};
     std::array<graphics::Texture2D*, 1> environment_luts{};
     const auto& environment =
         environments_[environment_slot(pass.request.environment_preset)].resources;
-    if (pass.request.options.shading_mode == RenderShadingMode::standard && environment) {
+    if (uses_environment(pass.request.options.shading_mode, static_cast<bool>(environment))) {
         environment_cubemaps = {environment->diffuse.get(), environment->specular.get()};
         environment_luts = {environment->brdf_lut.get()};
     }
@@ -392,30 +390,34 @@ Result<void> Renderer::draw_render_items(const scene::Storage& scene,
     descriptions.reserve(prepared.size());
     texture_sets.reserve(prepared.size());
     for (PreparedDraw& draw : prepared) {
-        const RenderItem& item = pass.list.items[descriptions.size()];
-        const DrawPacket& packet = draw_packet(scene, item, draw.packet_index);
         texture_sets.emplace_back();
         auto& textures = texture_sets.back();
         for (std::size_t index = 0; index < textures.size(); ++index) {
             if (draw.has_textures[index]) {
+                ++pass.statistics.texture_bindings;
                 textures[index] = &texture(scene.id(), draw.document_images[index],
                                            draw.image_indices[index], draw.texture_indices[index]);
             }
         }
-        draw.description.textures = textures;
-        draw.description.environment_cubemaps = environment_cubemaps;
-        draw.description.environment_luts = environment_luts;
-        meshes.push_back(&mesh(scene.id(), packet.document_mesh, packet.mesh_index));
-        descriptions.push_back(draw.description);
+        meshes.push_back(&mesh(scene.id(), draw.document_mesh, draw.mesh_index));
+        // Borrowed resource spans only live in the submitted copy.
+        auto& description = descriptions.emplace_back(draw.description);
+        description.textures = textures;
+        description.environment_cubemaps = environment_cubemaps;
+        description.environment_luts = environment_luts;
     }
+    if (const auto applied = outline_surfaces(scene, pass.request.options.outline, prepared,
+                                              descriptions, pass.statistics);
+        !applied)
+        return applied.error();
     const bool extended_materials =
         std::any_of(descriptions.begin(), descriptions.end(), requires_extended_shader);
-    const bool diagnostic = pass.request.options.shading_mode >= RenderShadingMode::normals;
-    const bool selection_edges =
-        diagnostic && std::any_of(descriptions.begin(), descriptions.end(),
-                                  [](const auto& draw) { return draw.highlight_strength > 0; });
+    const bool selection_edges = needs_selection_edges(pass.request, descriptions);
     const auto kind = render_pipeline_kind(pass.request, extended_materials, selection_edges);
-    return submit_surface_batches(target, kind, meshes, descriptions, pass);
+    auto result = submit_surface_batches(target, kind, meshes, descriptions, pass);
+    work.reset_submission();
+    cache_->buffers = std::move(work);
+    return result;
 }
 
 std::uint64_t
@@ -436,27 +438,25 @@ Renderer::count_material_switches(const std::vector<PreparedDraw>& prepared) con
 Result<void> Renderer::prepare_render_item(const scene::Storage& scene, const RenderItem& item,
                                            RenderPass& pass, std::vector<PreparedDraw>& prepared)
 {
-    const Result<std::size_t> packet_result =
-        cached_draw_packet_index(scene, item, pass.statistics);
+    const auto packet_result = cached_draw_packet(scene, item, pass.statistics);
     if (!packet_result) {
         return packet_result.error();
     }
 
-    DrawPacket& packet = mutable_draw_packet(scene, item, packet_result.value());
+    DrawPacket& packet = *packet_result.value();
     prepared.emplace_back();
     PreparedDraw& prepared_draw = prepared.back();
-    prepared_draw.packet_index = packet_result.value();
+    prepared_draw.mesh_index = packet.mesh_index;
+    prepared_draw.entity = item.entity;
+    prepared_draw.source_mesh = packet.source_mesh;
+    prepared_draw.source_primitive = item.document_primitive;
+    prepared_draw.document_mesh = packet.document_mesh;
     prepared_draw.material_identity = item.material_identity;
     const Result<void> textures =
         prepare_render_item_textures(scene, item, packet, pass, prepared_draw);
     if (!textures) {
         return textures.error();
     }
-    for (const bool has_texture : prepared_draw.has_textures) {
-        pass.statistics.texture_bindings += static_cast<std::uint64_t>(has_texture);
-    }
-
-    ++pass.statistics.draw_calls;
     const graphics::StaticMesh& gpu_mesh =
         mesh(scene.id(), packet.document_mesh, packet.mesh_index);
     pass.statistics.vertices += gpu_mesh.vertex_count();
@@ -602,7 +602,7 @@ void Renderer::configure_draw_description(const scene::Storage& scene, const Dra
         draw.alpha_mode == AlphaMode::blend || (!draw.unlit && item.transmission_active);
     draw.double_sided = packet.material.double_sided || !pass.request.backface_culling_enabled;
     draw.front_face_clockwise = item.orientation_reversed;
-    configure_inspection_draw(pass.request, item, packet.canonical_mesh_identity, draw);
+    configure_inspection_draw(pass.request, item, packet.source_mesh.debug_value(), draw);
     apply_clipping_description(pass.clipping_filter, draw);
 }
 
@@ -618,9 +618,9 @@ void Renderer::synchronize_draw_packet_cache(const scene::Storage& scene)
     scene_cache.draw_packet_revision = revision;
 }
 
-Result<std::size_t> Renderer::cached_draw_packet_index(const scene::Storage& scene,
-                                                       const RenderItem& item,
-                                                       RenderStatistics& statistics)
+Result<Renderer::DrawPacket*> Renderer::cached_draw_packet(const scene::Storage& scene,
+                                                           const RenderItem& item,
+                                                           RenderStatistics& statistics)
 {
     CacheState::SceneEntry& scene_cache = cache_->scene(scene.id());
     const std::size_t entity_index = static_cast<std::size_t>(item.entity.debug_value());
@@ -628,7 +628,7 @@ Result<std::size_t> Renderer::cached_draw_packet_index(const scene::Storage& sce
     const auto key = std::pair{item.primitive_index, item.lightmapped};
     const auto found = entity_packets.primitives.find(key);
     if (found != entity_packets.primitives.end())
-        return item.primitive_index;
+        return &found->second;
 
     const Result<scene::RuntimePrimitiveView> primitive =
         scene.runtime_primitive(item.entity, item.primitive_index, item.lightmapped);
@@ -649,47 +649,19 @@ Result<std::size_t> Renderer::cached_draw_packet_index(const scene::Storage& sce
     if (packet.document_mesh) {
         const auto source = scene.document().primitive(primitive.value().document_primitive);
         if (source)
-            packet.canonical_mesh_identity = source.value().mesh.debug_value();
+            packet.source_mesh = source.value().mesh;
     }
-    packet.material = runtime_material_description(primitive.value().material_view);
+    const auto& view = primitive.value().material_view;
+    packet.material = runtime_material_description(view);
     packet.lightmap_intensity = primitive.value().material_view.lightmap_intensity;
     const Result<void> textures = prepare_draw_textures(scene, primitive.value(), packet,
                                                         statistics.gpu_texture_uploads, false);
     if (!textures) {
         return textures.error();
     }
-    entity_packets.primitives.emplace(key, std::move(packet));
+    const auto inserted = entity_packets.primitives.emplace(key, std::move(packet));
     ++statistics.draw_packet_rebuilds;
-    return item.primitive_index;
-}
-
-Renderer::DrawPacket& Renderer::mutable_draw_packet(const scene::Storage& scene,
-                                                    const RenderItem& item,
-                                                    std::size_t packet_index) noexcept
-{
-    auto& entry = cache_->scene(scene.id());
-    const auto entity =
-        entry.draw_packets.find(static_cast<std::size_t>(item.entity.debug_value()));
-    ELF3D_ASSERT(entity != entry.draw_packets.end());
-    // packet_index was produced from the runtime uint32 primitive index.
-    const auto packet = entity->second.primitives.find(
-        {static_cast<std::uint32_t>(packet_index), item.lightmapped});
-    ELF3D_ASSERT(packet != entity->second.primitives.end());
-    return packet->second;
-}
-
-const Renderer::DrawPacket& Renderer::draw_packet(const scene::Storage& scene,
-                                                  const RenderItem& item,
-                                                  std::size_t packet_index) const noexcept
-{
-    const CacheState::SceneEntry& scene_cache = cache_->scene(scene.id());
-    const std::size_t entity_index = static_cast<std::size_t>(item.entity.debug_value());
-    const auto entity = scene_cache.draw_packets.find(entity_index);
-    ELF3D_ASSERT(entity != scene_cache.draw_packets.end());
-    const auto packet = entity->second.primitives.find(
-        {static_cast<std::uint32_t>(packet_index), item.lightmapped});
-    ELF3D_ASSERT(packet != entity->second.primitives.end());
-    return packet->second;
+    return &inserted.first->second;
 }
 
 Result<void> Renderer::draw_render_overlay(graphics::RenderTarget& target, RenderPass& pass)
@@ -730,10 +702,10 @@ const graphics::Device& Renderer::device() const noexcept
         return baked_texture_slot(index);
     if (index >= 5 && !standard_lit)
         return false;
-    if ((index == 7 || index == 8) && material.transmission_factor <= 0)
-        return false;
-    if (index >= 9 && material.clearcoat_factor <= 0)
-        return false;
+    if (index == 7 || index == 8)
+        return material.transmission_factor > 0;
+    if (index >= 9)
+        return material.clearcoat_factor > 0;
     return true;
 }
 
@@ -742,18 +714,16 @@ Result<void> Renderer::prepare_draw_textures(const scene::Storage& scene_storage
                                              DrawPacket& packet, std::uint64_t& upload_count,
                                              bool include_normal_texture)
 {
-    std::array<scene::RuntimeMaterialTextureSlot, graphics::material_texture_count> texture_slots{};
-    for (std::size_t i = 0; i < texture_slots.size(); ++i)
-        texture_slots[i] = static_cast<scene::RuntimeMaterialTextureSlot>(i);
-    for (std::size_t index = 0; index < texture_slots.size(); ++index) {
+    for (std::size_t index = 0; index < graphics::material_texture_count; ++index) {
+        const auto slot = static_cast<scene::RuntimeMaterialTextureSlot>(index);
         if (!active_material_texture(index, primitive.material_view, include_normal_texture))
             continue;
-        if (!primitive.material_view.has_texture(texture_slots[index])) {
+        if (!primitive.material_view.has_texture(slot)) {
             continue;
         }
 
         const Result<scene::RuntimeTextureView> texture =
-            scene_storage.runtime_texture(primitive, texture_slots[index]);
+            scene_storage.runtime_texture(primitive, slot);
         if (!texture) {
             return texture.error();
         }
@@ -771,17 +741,6 @@ Result<void> Renderer::prepare_draw_textures(const scene::Storage& scene_storage
         packet.has_textures[index] = true;
     }
     return {};
-}
-
-graphics::Texture2D& Renderer::texture(SceneId scene_id, bool document_image,
-                                       std::size_t image_index,
-                                       std::size_t variant_index) const noexcept
-{
-    const CacheState::SceneEntry& scene_cache = cache_->scene(scene_id);
-    const auto& images = document_image ? scene_cache.document_images : scene_cache.images;
-    const auto found = images.find(image_index);
-    ELF3D_ASSERT(found != images.end() && variant_index < found->second.variants.size());
-    return *found->second.variants[variant_index].texture;
 }
 
 } // namespace elf3d::renderer

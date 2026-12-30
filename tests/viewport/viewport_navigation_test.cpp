@@ -17,6 +17,7 @@
 #include <graphics/graphics.h>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <picking/picking.h>
 #include <renderer/renderer.h>
@@ -275,6 +276,47 @@ struct DynamicAnchorContext {
     return pick && pick.value().has_value();
 }
 
+[[nodiscard]] bool exact_view(const std::optional<elf3d::NavigationSnapshot>& nav,
+                              elf3d::OrbitOrientation pose, float distance)
+{
+    constexpr auto pi = std::numbers::pi_v<float>;
+    return nav && nav->distance == distance &&
+           std::abs(nav->pitch_radians - pose.pitch_radians) < .00001F &&
+           std::abs(std::remainder(nav->yaw_radians - pose.yaw_radians, 2 * pi)) < .00001F;
+}
+
+[[nodiscard]] int verify_standard_views(ViewportContext& context, elf3d::Float3 anchor)
+{
+    anchor.x += .13F;
+    anchor.y -= .07F;
+    if (!context.viewport->set_examine_pivot(context.scene, context.camera, anchor))
+        return 867;
+    const auto position =
+        context.viewport->project_world_to_viewport(context.scene, context.camera, anchor);
+    const auto initial = context.viewport->navigation_snapshot();
+    if (!initial || !position)
+        return 868;
+    constexpr float pi = std::numbers::pi_v<float>;
+    elf3d::NavigationInput input;
+    for (const auto pose :
+         {elf3d::OrbitOrientation{pi, -pi * .5F}, elf3d::OrbitOrientation{pi, pi * .5F},
+          elf3d::OrbitOrientation{-pi * .5F, 0}, elf3d::OrbitOrientation{pi, 0}}) {
+        input.orientation = pose;
+        if (!update_navigation(context, input))
+            return 869;
+        const auto nav = context.viewport->navigation_snapshot();
+        const auto projected =
+            context.viewport->project_world_to_viewport(context.scene, context.camera, anchor);
+        if (!exact_view(nav, pose, initial->distance) || !projected ||
+            !same_screen_position(projected.value(), position.value(), .05F))
+            return 870;
+    }
+    input.orientation = elf3d::OrbitOrientation{0, pi};
+    if (update_navigation(context, input))
+        return 871;
+    return 0;
+}
+
 [[nodiscard]] int verify_explicit_examine_pivot(ViewportContext& context)
 {
     if (!context.viewport->reset_view(context.scene, context.camera)) {
@@ -317,7 +359,7 @@ struct DynamicAnchorContext {
         !same_screen_position(projected_after.value(), projected_before.value(), 0.05F)) {
         return 866;
     }
-    return 0;
+    return verify_standard_views(context, anchor);
 }
 
 } // namespace elf3d::viewport::tests::scenario

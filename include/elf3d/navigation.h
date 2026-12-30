@@ -7,6 +7,14 @@
 
 namespace elf3d {
 
+// Absolute world-space viewing direction, in radians. Zero looks along +Z.
+// At either pole yaw still determines the camera's right axis.
+struct OrbitOrientation {
+    float yaw_radians = 0.0F;
+    float pitch_radians = 0.0F;
+    bool operator==(const OrbitOrientation&) const = default;
+};
+
 struct NavigationInput {
     Float2 pointer_position_pixels;
     Float2 pointer_delta_pixels;
@@ -31,6 +39,10 @@ struct NavigationInput {
     bool view_right_down = false;
     bool world_down_down = false;
     bool world_up_down = false;
+
+    // Exclusive orientation request. Preserves projection, range and the
+    // examine point's image position. Pitch may reach exactly +/- pi/2.
+    std::optional<OrbitOrientation> orientation;
 };
 
 struct OrbitNavigationSettings {

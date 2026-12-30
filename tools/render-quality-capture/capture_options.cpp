@@ -133,6 +133,8 @@ template <typename Value>
         options.style.wireframe.density_fading = enabled;
     else if (name == "--hidden-edges")
         options.style.wireframe.show_hidden_edges = enabled;
+    else if (name == "--verify-selection")
+        options.verify_selection = enabled;
     else
         options.validate_material = enabled;
     return true;
@@ -212,8 +214,8 @@ template <typename Value>
         }
         return false;
     }
-    if (name == "--validate-material" || name == "--hidden-edges" || name == "--edges" ||
-        name == "--density-fading") {
+    if (name == "--verify-selection" || name == "--validate-material" || name == "--hidden-edges" ||
+        name == "--edges" || name == "--density-fading") {
         return parse_boolean_setting(name, value, options);
     }
     if (!number) {
@@ -320,6 +322,8 @@ constexpr std::array<std::pair<std::string_view, LightmapMode>, 4> lightmap_mode
         (options.camera_mode == CameraMode::matrix) != options.camera_matrix.has_value()) {
         return std::nullopt;
     }
+    if (options.verify_selection && options.validate_material)
+        return std::nullopt;
     return options;
 }
 
@@ -344,7 +348,8 @@ void print_usage()
            "[--lightmap-mode auto|realtime|only|baked-pbr] [--lightmap-intensity <0..4>] "
            "[--lightmap-exposure <-16..16>] "
            "[--edges true|false] [--hidden-edges true|false] [--density-fading true|false] "
-           "[--tone standard|pbr-neutral|none] [--validate-material true|false]\n";
+           "[--tone standard|pbr-neutral|none] [--verify-selection true|false] "
+           "[--validate-material true|false]\n";
 }
 
 } // namespace elf3d::capture_tool

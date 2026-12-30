@@ -336,6 +336,10 @@ struct RenderTargetView {
     DepthRasterState depth;
 };
 
+void configure_indexed_pass_state(RenderTargetView target, GLuint program) noexcept;
+void configure_display_pass(GLuint framebuffer, Extent2D extent,
+                            const DisplayResolveResources& resolve) noexcept;
+
 struct PickingTargetView {
     GLuint framebuffer = 0;
     Extent2D extent;

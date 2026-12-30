@@ -47,6 +47,26 @@ viewport_frame_render_required(const std::optional<RetainedViewportFrameKey>& pr
 bool color_control(const char* label, std::array<float, 4>& rgba);
 void apply_view_display_transform(ViewerRenderingState& state, Viewport& viewport) noexcept;
 [[nodiscard]] std::string format_distance(double meters, LengthDisplayUnit unit);
+void draw_view_feedback(const ViewPanelContext& context, ImVec2 origin, ImVec2 size);
+[[nodiscard]] bool route_measurement_handle(const ViewPanelContext& context, ImVec2 size,
+                                            const InteractionRegionInput& input);
+struct BrowserPanelContext;
+void update_linked_hover(const ViewPanelContext& context, float pixel_scale);
+void observe_hover_row(BrowserPanelContext& context, const BrowserRow& row);
+void draw_hover_row(ImDrawList& draw, const LinkedHover& hover);
+
+[[nodiscard]] OrbitOrientation standard_view(Float3 towards_eye) noexcept;
+[[nodiscard]] OrbitOrientation snap_view(OrbitOrientation free_pose, Float3& snapped) noexcept;
+struct WidgetLayout {
+    ImVec2 center;
+    float radius = 0;
+};
+[[nodiscard]] Float3 orientation_geometry(OrientationWidget widget, OrbitOrientation pose,
+                                          WidgetLayout bounds, ImVec2 pointer, bool paint);
+void build_orientation_menu(ViewerFrameContext& state, ViewerTool tool, bool enabled);
+bool route_orientation(const ViewPanelContext& context, ImVec2 origin, ImVec2 size,
+                       const InteractionRegionInput& input);
+void draw_orientation(const ViewPanelContext& context, ImVec2 origin, ImVec2 size);
 void build_3d_view(const ViewPanelContext& context);
 
 } // namespace elf3d::viewer

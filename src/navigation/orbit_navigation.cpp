@@ -133,8 +133,10 @@ to_navigation_mode(interaction::InteractionMode mode) noexcept
 void angles_from_direction(const Float3& direction, float& yaw, float& pitch) noexcept
 {
     const Float3 normalized = math::normalized(direction);
-    pitch = std::asin(std::clamp(normalized.y, -1.0F, 1.0F));
-    yaw = std::atan2(normalized.x, normalized.z);
+    const float horizontal = std::hypot(normalized.x, normalized.z);
+    pitch = std::atan2(normalized.y, horizontal);
+    if (horizontal > minimum_axis_length)
+        yaw = std::atan2(normalized.x, normalized.z);
 }
 
 [[nodiscard]] Result<CameraBasis> camera_basis(const scene::Storage& scene, EntityId camera)
@@ -281,5 +283,59 @@ void angles_from_direction(const Float3& direction, float& yaw, float& pitch) no
 }
 
 } // namespace navigation_detail
+
+static bool valid_orientation(OrbitOrientation pose) noexcept
+{
+    return std::isfinite(pose.yaw_radians) && std::isfinite(pose.pitch_radians) &&
+           std::abs(pose.pitch_radians) <= navigation_detail::half_pi;
+}
+
+Result<NavigationUpdate> OrbitNavigationController::orient(scene::Storage& scene, EntityId camera,
+                                                           OrbitOrientation orientation)
+{
+    using namespace navigation_detail;
+    if (!valid_orientation(orientation))
+        return Error{ErrorCode::invalid_viewport_input, "Invalid absolute orbit orientation"};
+    if (const auto sync = ensure_synchronized(scene, camera); !sync)
+        return sync.error();
+    const auto current = camera_basis(scene, camera);
+    if (!current)
+        return current.error();
+
+    // Keep all three camera-space coordinates of the point. In particular,
+    // a point picked near an edge must not be pulled onto the centre ray.
+    const auto& from = current.value();
+    const Float3 anchor = screen_anchor_.value_or(pivot_);
+    const Float3 offset = math::subtract(from.position, anchor);
+    const float yaw = std::remainder(orientation.yaw_radians, 2.0F * pi);
+    const float pitch = orientation.pitch_radians;
+    const Float3 right = orbit_right(yaw);
+    const float horizontal = std::abs(pitch) == half_pi ? 0.0F : std::cos(pitch);
+    const Float3 forward{horizontal * std::sin(yaw), std::sin(pitch), horizontal * std::cos(yaw)};
+    const Float3 up = math::cross(right, forward);
+    const Float3 position = math::add(
+        anchor, math::add(math::scale(right, math::dot(offset, from.right)),
+                          math::add(math::scale(up, math::dot(offset, from.up)),
+                                    math::scale(forward, math::dot(offset, from.forward)))));
+    if (!finite_vector(position))
+        return Error{ErrorCode::invalid_camera_configuration, "Invalid orbit position"};
+
+    const Transform transform{position, math::rotation_from_basis(right, up, math::negate(forward)),
+                              Float3{1.0F, 1.0F, 1.0F}};
+    if (const auto result = set_camera_world_transform(scene, camera, transform); !result)
+        return result.error();
+    const auto world = scene.world_matrix(camera);
+    if (!world)
+        return world.error();
+    interaction_.cancel();
+    keyboard_navigation_used_ = false;
+    eye_orbit_active_ = false;
+    yaw_radians_ = yaw;
+    pitch_radians_ = pitch;
+    if (screen_anchor_)
+        pivot_ = math::add(position, math::scale(forward, distance_));
+    camera_world_ = world.value();
+    return NavigationUpdate{};
+}
 
 } // namespace elf3d::navigation

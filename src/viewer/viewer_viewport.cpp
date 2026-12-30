@@ -33,6 +33,12 @@ namespace {
     return file_name_label(scene.source_path) + "###3D View";
 }
 
+[[nodiscard]] Color4 viewport_background(const ViewerRenderingState& rendering) noexcept
+{
+    const auto& rgba = rendering.clear_color;
+    return {rgba[0], rgba[1], rgba[2], rgba[3]};
+}
+
 } // namespace
 
 elf3d::Extent2D content_extent_in_pixels(ImVec2 logical_size) noexcept
@@ -190,63 +196,6 @@ bool color_control(const char* label, std::array<float, 4>& rgba)
     return changed;
 }
 
-struct MeasurementLabelArea {
-    ImVec2 image_min;
-    ImVec2 area_size;
-};
-
-void draw_measurement_label(ViewerFrameContext& state, elf3d::Viewport& engine_viewport,
-                            const SceneSession& scene, const ToolCoordinator& tools,
-                            MeasurementLabelArea area)
-{
-    const DistanceMeasurementSnapshot measurement = tools.measurement().snapshot(
-        *scene.scene, engine_viewport, tools.active_tool() == ViewerTool::distance_measurement);
-    if (!measurement.overlay_visible || !measurement.midpoint_world_position.has_value()) {
-        return;
-    }
-
-    const double meters = measurement.state == DistanceMeasurementState::complete
-                              ? measurement.distance_meters
-                              : measurement.preview_distance_meters;
-    const std::string label = format_distance(meters, tools.measurement().settings().display_unit);
-    const elf3d::Result<elf3d::ProjectedViewportPoint> projected =
-        engine_viewport.project_world_to_viewport(*scene.scene, scene.camera,
-                                                  *measurement.midpoint_world_position);
-    if (!projected) {
-        set_viewport_error(state, projected.error());
-        return;
-    }
-    if (!projected.value().is_in_front || !projected.value().is_inside_viewport) {
-        return;
-    }
-
-    const float logical_x =
-        area.image_min.x + ((projected.value().position_pixels.x + 0.5F) /
-                            static_cast<float>(state.rendering.view_dimensions.width)) *
-                               area.area_size.x;
-    const float logical_y =
-        area.image_min.y + ((projected.value().position_pixels.y + 0.5F) /
-                            static_cast<float>(state.rendering.view_dimensions.height)) *
-                               area.area_size.y;
-    const ImVec2 text_size = ImGui::CalcTextSize(label.c_str());
-    ImVec2 label_min{logical_x + 8.0F, logical_y - text_size.y - 8.0F};
-    const ImVec2 image_max{area.image_min.x + area.area_size.x,
-                           area.image_min.y + area.area_size.y};
-    const float minimum_x = area.image_min.x + 4.0F;
-    const float minimum_y = area.image_min.y + 4.0F;
-    const float maximum_x = std::max(minimum_x, image_max.x - text_size.x - 12.0F);
-    const float maximum_y = std::max(minimum_y, image_max.y - text_size.y - 8.0F);
-    label_min.x = std::clamp(label_min.x, minimum_x, maximum_x);
-    label_min.y = std::clamp(label_min.y, minimum_y, maximum_y);
-    const ImVec2 label_max{label_min.x + text_size.x + 8.0F, label_min.y + text_size.y + 4.0F};
-
-    ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    draw_list->AddRectFilled(label_min, label_max, IM_COL32(20, 24, 28, 220), 4.0F);
-    draw_list->AddRect(label_min, label_max, IM_COL32(255, 255, 255, 90), 4.0F);
-    draw_list->AddText(ImVec2{label_min.x + 4.0F, label_min.y + 2.0F}, IM_COL32(255, 255, 255, 255),
-                       label.c_str());
-}
-
 void draw_viewport_error_overlay(const std::string& error, ImVec2 image_min, ImVec2 area_size)
 {
     if (error.empty() || area_size.x < 48.0F || area_size.y < 32.0F) {
@@ -271,10 +220,18 @@ struct ViewportCanvas {
     ImVec2 area_size;
     ImVec2 image_min;
     bool has_area = false;
+    bool pointer_target = false;
 };
 
 void deactivate_3d_view(const ViewPanelContext& context)
 {
+    if (context.tools.measurement().moving()) {
+        context.tools.measurement().end_move(false);
+        context.application.interaction_arbiter().release(context.interaction_owner);
+    }
+    context.tools.cancel_click();
+    context.state.interaction.hover = {};
+    context.state.interaction.orientation = {};
     context.interaction_region = {};
     context.viewport.cancel_interaction();
     if (context.state.rendering.presentation != ViewerViewPresentation::live) {
@@ -311,6 +268,10 @@ void deactivate_3d_view(const ViewPanelContext& context)
                                              ImGuiButtonFlags_MouseButtonRight;
     ImGui::InvisibleButton("##Elf3DViewportInteraction", canvas.area_size, input_flags);
     canvas.image_min = ImGui::GetItemRectMin();
+    // The image is an ImGui item too. WantCaptureMouse alone cannot distinguish
+    // it from a slider or a floating panel drawn over the same pixels.
+    canvas.pointer_target =
+        ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride) || ImGui::IsItemActive();
     return canvas;
 }
 
@@ -356,14 +317,6 @@ void reset_view_camera_if_needed(const ViewPanelContext& context)
     }
 }
 
-[[nodiscard]] bool
-measurement_cursor_requested(const ViewPanelContext& context, bool hovered,
-                             const std::optional<elf3d::NavigationSnapshot>& snapshot) noexcept
-{
-    return hovered && context.tools.active_tool() == ViewerTool::distance_measurement &&
-           (!snapshot.has_value() || !snapshot->is_pointer_captured);
-}
-
 [[nodiscard]] Result<InteractionRegionInput> routed_viewport_input(const ViewPanelContext& context,
                                                                    const ViewportCanvas& canvas)
 {
@@ -372,13 +325,15 @@ measurement_cursor_requested(const ViewPanelContext& context, bool hovered,
                             "The viewer viewport interaction owner is unavailable"};
     }
     InteractionArbiter& arbiter = context.application.interaction_arbiter();
+    const auto owner = arbiter.snapshot(context.interaction_owner);
+    const bool captured = owner.active_owner == context.interaction_owner && owner.pointer_captured;
+    const bool enabled = context.state.interaction.application_focused &&
+                         !navigation_blocked_by_modal() && (canvas.pointer_target || captured);
     const Result<InteractionRegionId> registered = arbiter.register_region(
         context.interaction_owner, context.interaction_region,
         InteractionRegionDescription{Float2{canvas.image_min.x, canvas.image_min.y},
                                      Float2{canvas.area_size.x, canvas.area_size.y},
-                                     context.state.rendering.render_target_dimensions,
-                                     context.state.interaction.application_focused &&
-                                         !navigation_blocked_by_modal()});
+                                     context.state.rendering.render_target_dimensions, enabled});
     if (!registered) {
         return registered.error();
     }
@@ -414,6 +369,67 @@ void synchronize_navigation_capture(const ViewPanelContext& context, Interaction
     return before && after && before.value() != after.value();
 }
 
+void draw_selection_hint(ImDrawList& draw, ImVec2 pointer, InputModifiers mods)
+{
+    const auto* label = mods.control ? (mods.shift ? "+/-" : "Pick") : "Hide";
+    const ImVec2 pos{pointer.x + 15, pointer.y + 15};
+    const auto size = ImGui::CalcTextSize(label);
+    draw.AddRectFilled(pos, {pos.x + size.x + 8, pos.y + size.y + 4}, IM_COL32(18, 25, 32, 220), 3);
+    draw.AddText({pos.x + 4, pos.y + 2}, IM_COL32_WHITE, label);
+}
+
+void pointer_feedback(const ViewPanelContext& context, const InteractionRegionInput& input)
+{
+    if (!input.hovered || input.pointer_captured)
+        return;
+    const auto mods = context.application.input().modifiers;
+    const auto p = context.application.input().pointer_position_window;
+    auto* draw = ImGui::GetWindowDrawList();
+    if (context.tools.active_tool() == ViewerTool::distance_measurement) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+        const float r = ImGui::GetFontSize() * .55F;
+        for (auto width : {3.F, 1.F}) {
+            const auto color = width > 2 ? IM_COL32_BLACK : IM_COL32_WHITE;
+            draw->AddLine({p.x - r, p.y}, {p.x + r, p.y}, color, width);
+            draw->AddLine({p.x, p.y - r}, {p.x, p.y + r}, color, width);
+        }
+    } else if (context.tools.active_tool() == ViewerTool::selection &&
+               (mods.control || mods.shift)) {
+        draw_selection_hint(*draw, {p.x, p.y}, mods);
+    }
+}
+
+Result<void> update_scaled_navigation(const ViewPanelContext& context, NavigationInput input,
+                                      float scale)
+{
+    auto& view = context.viewport;
+    const auto settings = view.navigation_settings();
+    auto adjusted = settings;
+    adjusted.drag_threshold_pixels =
+        context.tools.selection().settings().click_drag_threshold_pixels * scale;
+    // Pan already derives world units from the target height. Orbit and drag-dolly use raw deltas.
+    const auto nav = view.navigation_snapshot();
+    const bool pan = nav && nav->is_pointer_captured
+                         ? nav->is_panning
+                         : input.pan_down || input.zoom_down || input.pan_modifier_down;
+    if (!pan) {
+        input.pointer_delta_pixels.x /= scale;
+        input.pointer_delta_pixels.y /= scale;
+    }
+    if (settings.drag_threshold_pixels == adjusted.drag_threshold_pixels)
+        return view.update_navigation(*context.scene.scene, context.scene.camera, input);
+    const auto changed = view.set_navigation_settings(adjusted);
+    if (!changed)
+        return changed.error();
+    const auto result = view.update_navigation(*context.scene.scene, context.scene.camera, input);
+    const auto restored = view.set_navigation_settings(settings);
+    if (!result)
+        return result.error();
+    if (!restored)
+        return restored.error();
+    return {};
+}
+
 void update_viewport_input(const ViewPanelContext& context, const ViewportCanvas& canvas)
 {
     const Result<InteractionRegionInput> routed = routed_viewport_input(context, canvas);
@@ -422,20 +438,24 @@ void update_viewport_input(const ViewPanelContext& context, const ViewportCanvas
         return;
     }
     InteractionArbiter& arbiter = context.application.interaction_arbiter();
-    const std::optional<elf3d::NavigationSnapshot> before = context.viewport.navigation_snapshot();
-    if (measurement_cursor_requested(context, routed.value().hovered, before)) {
-        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    context.state.interaction.scene_hovered = routed.value().hovered;
+    const float scale = static_cast<float>(context.viewport.extent().height) / canvas.area_size.y;
+    if (route_orientation(context, canvas.image_min, canvas.area_size, routed.value())) {
+        context.state.interaction.scene_hovered = false;
+        return;
     }
+    if (route_measurement_handle(context, canvas.area_size, routed.value()))
+        return;
     if (arbiter.snapshot(context.interaction_owner).cancellation_reason !=
         InteractionCancellationReason::none) {
+        context.tools.cancel_click();
         context.viewport.cancel_interaction();
     }
 
     const elf3d::NavigationInput input =
         viewport_input_from_framework(context.state, context.application.input(), routed.value());
     const auto camera_before = context.scene.scene->local_matrix(context.scene.camera);
-    const elf3d::Result<void> result =
-        context.viewport.update_navigation(*context.scene.scene, context.scene.camera, input);
+    const elf3d::Result<void> result = update_scaled_navigation(context, input, scale);
     if (!result) {
         set_viewport_error(context.state, result.error());
         return;
@@ -449,7 +469,8 @@ void update_viewport_input(const ViewPanelContext& context, const ViewportCanvas
     const Result<void> tool_result = context.tools.update(
         *context.scene.scene, context.viewport,
         ToolUpdateInput{context.scene.camera, routed.value(), context.application.input().modifiers,
-                        navigation_captured, context.selection_changes_allowed, camera_moved});
+                        navigation_captured, context.selection_changes_allowed, camera_moved,
+                        scale});
     if (!tool_result) {
         set_viewport_error(context.state, tool_result.error());
         return;
@@ -468,8 +489,7 @@ void present_viewport_texture(const ViewPanelContext& context, const ViewportCan
         return;
     }
 
-    draw_measurement_label(context.state, context.viewport, context.scene, context.tools,
-                           MeasurementLabelArea{canvas.image_min, canvas.area_size});
+    draw_view_feedback(context, canvas.image_min, canvas.area_size);
 }
 
 Result<void> resolve_view_selection(const ViewPanelContext& context)
@@ -482,15 +502,60 @@ Result<void> resolve_view_selection(const ViewPanelContext& context)
                                                                context.viewport, index);
 }
 
+bool queue_frame(const ViewPanelContext& context, const ViewportCanvas& canvas,
+                 ViewportRenderOptions& options)
+{
+    options.highlight = context.tools.selection().render_feedback(context.viewport);
+    const auto selection_settings = context.tools.selection().settings();
+    if (context.tools.selection().enabled()) {
+        options.primitive_highlight = SelectionHighlight{selection_settings.highlight_color,
+                                                         selection_settings.highlight_strength};
+        options.entity_selection_highlight = options.primitive_highlight;
+    }
+    const Result<MeasurementOverlay> measurement_overlay =
+        context.tools.measurement().overlay(*context.scene.scene, context.viewport);
+    if (!measurement_overlay) {
+        set_viewport_error(context.state, measurement_overlay.error());
+        return false;
+    }
+
+    std::array<OverlayLineSegment, measurement_pin_limit + 13> lines;
+    const auto measurement_lines = measurement_overlay.value().line_span();
+    std::copy(measurement_lines.begin(), measurement_lines.end(), lines.begin());
+    options.overlay_lines = std::span{lines}.first(measurement_lines.size());
+    auto markers = measurement_overlay.value().markers;
+    const float scale = static_cast<float>(context.viewport.extent().height) / canvas.area_size.y;
+    for (std::size_t i = 0; i < measurement_overlay.value().line_count; ++i)
+        lines[i].thickness_pixels *= scale;
+    for (std::size_t i = 0; i < measurement_overlay.value().marker_count; ++i)
+        markers[i].radius_pixels *= scale;
+    options.overlay_markers = std::span{markers}.first(measurement_overlay.value().marker_count);
+    const elf3d::Result<void> result = context.application.queue_viewport_render(
+        context.viewport, *context.scene.scene, context.scene.camera, options);
+    if (!result) {
+        set_viewport_error(context.state, result.error());
+        return false;
+    }
+
+    return true;
+}
+void show_pointer_feedback(const ViewPanelContext& context)
+{
+    if (context.state.interaction.scene_hovered && !context.tools.measurement().moving() &&
+        ImGui::GetMouseCursor() != ImGuiMouseCursor_ResizeAll) {
+        const auto input = context.application.interaction_arbiter().region_input(
+            context.interaction_owner, context.interaction_region);
+        if (input)
+            pointer_feedback(context, input.value());
+    }
+}
 void render_3d_view(const ViewPanelContext& context, const ViewportCanvas& canvas)
 {
     if (const auto resolved = resolve_view_selection(context); !resolved) {
         set_viewport_error(context.state, resolved.error());
         return;
     }
-    context.viewport.set_clear_color(elf3d::Color4{
-        context.state.rendering.clear_color[0], context.state.rendering.clear_color[1],
-        context.state.rendering.clear_color[2], context.state.rendering.clear_color[3]});
+    context.viewport.set_clear_color(viewport_background(context.state.rendering));
     context.viewport.set_basic_lighting(context.state.rendering.lighting);
     context.viewport.set_environment_lighting(effective_view_environment(
         context.state.rendering, context.scene.source_statistics.lightmapped_primitives));
@@ -511,37 +576,17 @@ void render_3d_view(const ViewPanelContext& context, const ViewportCanvas& canva
         return;
     }
     context.viewport.set_backface_culling_enabled(context.state.rendering.backface_culling_enabled);
+    update_linked_hover(context, ui_scale * static_cast<float>(context.viewport.extent().height) /
+                                     canvas.area_size.y);
     const RetainedViewportFrameKey key =
         viewport_frame_key(context.state, context.scene, context.viewport, context.tools);
     if (viewport_frame_render_required(context.state, key, context.viewport)) {
         ViewportRenderOptions options;
         options.shading_mode = context.state.rendering.shading_mode;
         options.style = style;
-        options.highlight = context.tools.selection().render_feedback(context.viewport);
-        const auto selection_settings = context.tools.selection().settings();
-        if (context.tools.selection().enabled()) {
-            options.primitive_highlight = SelectionHighlight{selection_settings.highlight_color,
-                                                             selection_settings.highlight_strength};
-            options.entity_selection_highlight = options.primitive_highlight;
-        }
-        const Result<MeasurementOverlay> measurement_overlay =
-            context.tools.measurement().overlay(*context.scene.scene, context.viewport);
-        if (!measurement_overlay) {
-            set_viewport_error(context.state, measurement_overlay.error());
+        options.outline = key.outline;
+        if (!queue_frame(context, canvas, options))
             return;
-        }
-
-        std::array<OverlayLineSegment, 14> lines;
-        const auto measurement_lines = measurement_overlay.value().line_span();
-        std::copy(measurement_lines.begin(), measurement_lines.end(), lines.begin());
-        options.overlay_lines = std::span{lines}.first(measurement_lines.size());
-        options.overlay_markers = measurement_overlay.value().marker_span();
-        const elf3d::Result<void> result = context.application.queue_viewport_render(
-            context.viewport, *context.scene.scene, context.scene.camera, options);
-        if (!result) {
-            set_viewport_error(context.state, result.error());
-            return;
-        }
         context.state.rendering.retained_viewport_frame = key;
         context.state.rendering.viewport_rendered_this_frame = true;
         if (context.state.rendering.presentation == ViewerViewPresentation::holding)
@@ -552,6 +597,24 @@ void render_3d_view(const ViewPanelContext& context, const ViewportCanvas& canva
     }
 
     present_viewport_texture(context, canvas);
+    show_pointer_feedback(context);
+    draw_orientation(context, canvas.image_min, canvas.area_size);
+}
+
+void draw_viewport_placeholder(const ViewerRenderingState& rendering, const ViewportCanvas& canvas)
+{
+    if (!canvas.has_area)
+        return;
+
+    // Match the resolved viewport texture, including its alpha over the panel backing.
+    const auto color = display_color(viewport_background(rendering));
+    const ImVec4 fill{color.red, color.green, color.blue, color.alpha};
+    const ImVec2 end{canvas.image_min.x + canvas.area_size.x,
+                     canvas.image_min.y + canvas.area_size.y};
+    ImGui::GetWindowDrawList()->AddRectFilled(canvas.image_min, end, ImGui::GetColorU32(fill));
+    ImGui::SetCursorScreenPos(canvas.image_min);
+    ImGui::TextUnformatted(rendering.graphics_error ? "Graphics preparation failed"
+                                                    : "Preparing scene graphics...");
 }
 
 void draw_previous_view(const ViewPanelContext& context, const ViewportCanvas& canvas)
@@ -571,8 +634,7 @@ void draw_previous_view(const ViewPanelContext& context, const ViewportCanvas& c
         if (!drawn)
             set_viewport_error(context.state, drawn.error());
     } else {
-        ImGui::SetCursorScreenPos(canvas.image_min);
-        ImGui::TextUnformatted("Preparing scene graphics...");
+        draw_viewport_placeholder(context.state.rendering, canvas);
     }
     draw_viewport_error_overlay(context.state.rendering.previous_view_notice, canvas.image_min,
                                 canvas.area_size);
@@ -589,9 +651,7 @@ void draw_3d_view_content(const ViewPanelContext& context)
     }
     if (!viewer_scene_graphics_ready(context.state.rendering, context.scene)) {
         deactivate_3d_view(context);
-        ImGui::TextUnformatted(context.state.rendering.graphics_error
-                                   ? "Graphics preparation failed"
-                                   : "Preparing scene graphics...");
+        draw_viewport_placeholder(context.state.rendering, canvas);
         return;
     }
     if (resize_3d_view(context, canvas)) {

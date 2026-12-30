@@ -89,8 +89,8 @@ screen_anchor_rotation(const CameraBasis& basis, Float2 delta,
     const float vertical_sign = settings.invert_vertical_orbit ? 1.0F : -1.0F;
     const float requested_pitch_delta = delta.y * vertical_sign * settings.orbit_sensitivity;
     const float clamped_pitch =
-        std::clamp(current_pitch + requested_pitch_delta, settings.minimum_pitch_radians,
-                   settings.maximum_pitch_radians);
+        constrained_pitch(current_pitch, requested_pitch_delta, settings.minimum_pitch_radians,
+                          settings.maximum_pitch_radians);
     const float pitch_delta = clamped_pitch - current_pitch;
     if (yaw_delta == 0.0F && pitch_delta == 0.0F) {
         return std::nullopt;
@@ -131,6 +131,21 @@ screen_anchor_rotation(const CameraBasis& basis, Float2 delta,
     set_matrix_column(camera_world, 2, new_backward, 0.0F);
     set_matrix_column(camera_world, 3, new_position, 1.0F);
     return camera_world;
+}
+
+[[nodiscard]] Transform orbit_transform(Float3 position, Float3 direction, float yaw) noexcept
+{
+    const Float3 right = orbit_right(yaw);
+    const Float3 up = math::cross(right, direction);
+    return {position, math::rotation_from_basis(right, up, math::negate(direction)),
+            Float3{1.0F, 1.0F, 1.0F}};
+}
+
+void read_angles(const CameraBasis& basis, float& yaw, float& pitch) noexcept
+{
+    angles_from_direction(basis.forward, yaw, pitch);
+    if (std::hypot(basis.forward.x, basis.forward.z) <= minimum_axis_length)
+        yaw = std::atan2(basis.right.z, -basis.right.x);
 }
 
 struct SynchronizedView final {
@@ -319,9 +334,11 @@ OrbitNavigationController::set_settings(const OrbitNavigationSettings& settings)
                      "Orbit navigation settings require finite, ordered distances, motion scale, "
                      "and pitch limits"};
     }
+    if (settings.minimum_pitch_radians != settings_.minimum_pitch_radians ||
+        settings.maximum_pitch_radians != settings_.maximum_pitch_radians)
+        pitch_radians_ = std::clamp(pitch_radians_, settings.minimum_pitch_radians,
+                                    settings.maximum_pitch_radians);
     settings_ = settings;
-    pitch_radians_ = std::clamp(pitch_radians_, settings_.minimum_pitch_radians,
-                                settings_.maximum_pitch_radians);
     if (std::isfinite(distance_) && std::abs(distance_) > settings_.maximum_distance) {
         distance_ = std::copysign(settings_.maximum_distance, distance_);
     }
@@ -428,9 +445,7 @@ OrbitNavigationController::finish_screen_anchor_dolly(scene::Storage& scene, Ent
 
     const BoundsInfo bounds = bounds_info(bounds_value);
     const DistanceLimits limits = effective_distance_limits(settings_, bounds);
-    angles_from_direction(basis.value().forward, yaw_radians_, pitch_radians_);
-    pitch_radians_ = std::clamp(pitch_radians_, settings_.minimum_pitch_radians,
-                                settings_.maximum_pitch_radians);
+    read_angles(basis.value(), yaw_radians_, pitch_radians_);
     Float3 centerline_pivot = pivot_;
     if (!finite_vector(centerline_pivot)) {
         centerline_pivot =
@@ -520,9 +535,7 @@ OrbitNavigationController::commit_screen_anchor_orbit(scene::Storage& scene, Ent
         return camera_world_result.error();
     }
 
-    angles_from_direction(new_basis.value().forward, yaw_radians_, pitch_radians_);
-    pitch_radians_ = std::clamp(pitch_radians_, settings_.minimum_pitch_radians,
-                                settings_.maximum_pitch_radians);
+    read_angles(new_basis.value(), yaw_radians_, pitch_radians_);
     yaw_radians_ = std::remainder(yaw_radians_, pi * 2.0F);
 
     const BoundsInfo bounds = bounds_info(bounds_value);
@@ -558,11 +571,11 @@ Result<void> OrbitNavigationController::apply_eye_orbit(scene::Storage& scene, E
 
     float next_yaw = yaw_radians_;
     float next_pitch = pitch_radians_;
-    angles_from_direction(basis.value().forward, next_yaw, next_pitch);
+    read_angles(basis.value(), next_yaw, next_pitch);
     apply_orbit_delta(delta, settings_, next_yaw, next_pitch);
 
     const Float3 direction = direction_from_angles(next_yaw, next_pitch);
-    const Transform transform = look_at_transform(basis.value().position, direction);
+    const Transform transform = orbit_transform(basis.value().position, direction, next_yaw);
     const Result<void> transform_result = set_camera_world_transform(scene, camera, transform);
     if (!transform_result) {
         return transform_result.error();
@@ -578,9 +591,7 @@ Result<void> OrbitNavigationController::apply_eye_orbit(scene::Storage& scene, E
         return camera_world_result.error();
     }
 
-    angles_from_direction(new_basis.value().forward, yaw_radians_, pitch_radians_);
-    pitch_radians_ = std::clamp(pitch_radians_, settings_.minimum_pitch_radians,
-                                settings_.maximum_pitch_radians);
+    read_angles(new_basis.value(), yaw_radians_, pitch_radians_);
     yaw_radians_ = std::remainder(yaw_radians_, pi * 2.0F);
 
     const BoundsInfo bounds = bounds_info(bounds_value);
@@ -624,8 +635,11 @@ Result<void> OrbitNavigationController::synchronize_from_camera(const scene::Sto
     const SynchronizedView synchronized =
         synchronized_view(basis.value(), bounds, settings_, pivot_, preserve_existing_pivot);
     angles_from_direction(synchronized.direction, yaw_radians_, pitch_radians_);
-    pitch_radians_ = std::clamp(pitch_radians_, settings_.minimum_pitch_radians,
-                                settings_.maximum_pitch_radians);
+    if (std::abs(pitch_radians_) == half_pi)
+        yaw_radians_ = std::atan2(basis.value().right.z, -basis.value().right.x);
+    else
+        pitch_radians_ = std::clamp(pitch_radians_, settings_.minimum_pitch_radians,
+                                    settings_.maximum_pitch_radians);
     pivot_ = synchronized.pivot;
     distance_ = synchronized.distance;
     scene_ = scene.id();
@@ -643,7 +657,7 @@ Result<void> OrbitNavigationController::apply_camera(scene::Storage& scene, Enti
     distance_ = clamp_signed_distance(distance_, limits);
     const Float3 direction = direction_from_angles(yaw_radians_, pitch_radians_);
     const Float3 position = math::subtract(pivot_, math::scale(direction, distance_));
-    const Transform transform = look_at_transform(position, direction);
+    const Transform transform = orbit_transform(position, direction, yaw_radians_);
     const Result<void> transform_result = set_camera_world_transform(scene, camera, transform);
     if (!transform_result) {
         return transform_result.error();
@@ -720,8 +734,9 @@ Result<void> OrbitNavigationController::fit_with_direction(scene::Storage& scene
     }
 
     angles_from_direction(preparation.value().direction, yaw_radians_, pitch_radians_);
-    pitch_radians_ = std::clamp(pitch_radians_, settings_.minimum_pitch_radians,
-                                settings_.maximum_pitch_radians);
+    if (std::abs(pitch_radians_) < half_pi)
+        pitch_radians_ = std::clamp(pitch_radians_, settings_.minimum_pitch_radians,
+                                    settings_.maximum_pitch_radians);
 
     const BoundsInfo bounds = bounds_info(preparation.value().bounds);
     pivot_ = bounds.center;
@@ -733,7 +748,7 @@ Result<void> OrbitNavigationController::fit_with_direction(scene::Storage& scene
     distance_ = std::clamp(fit_distance * fit_margin, limits.minimum, limits.maximum);
     const Float3 fit_direction = direction_from_angles(yaw_radians_, pitch_radians_);
     const Float3 position = math::subtract(pivot_, math::scale(fit_direction, distance_));
-    const Transform transform = look_at_transform(position, fit_direction);
+    const Transform transform = orbit_transform(position, fit_direction, yaw_radians_);
     const Result<void> transform_result = set_camera_world_transform(scene, camera, transform);
     if (!transform_result) {
         return transform_result.error();

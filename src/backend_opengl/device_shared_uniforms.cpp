@@ -41,8 +41,10 @@ struct ResolveBinding {
     const char* name;
     GLint DisplayResolveResources::* member;
 };
-constexpr std::array<ResolveBinding, 5> resolve_bindings{
+constexpr std::array<ResolveBinding, 7> resolve_bindings{
     {{"u_linear_color_texture", &DisplayResolveResources::texture_uniform},
+     {"u_outline_mask", &DisplayResolveResources::outline_mask},
+     {"u_outline", &DisplayResolveResources::outline},
      {"u_exposure_ev", &DisplayResolveResources::exposure_uniform},
      {"u_tone_mapping", &DisplayResolveResources::tone_mapping_uniform},
      {"u_background_color", &DisplayResolveResources::background_color_uniform},

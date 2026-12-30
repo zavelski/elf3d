@@ -139,10 +139,115 @@ void read_appearance_preference(ViewerAppearance& value, std::string_view line)
         value = appearance;
 }
 
+template <typename Number> bool read_setting_number(std::string_view& text, Number& value)
+{
+    const auto end = text.find(' ');
+    const auto token = text.substr(0, end);
+    if (token.empty())
+        return false;
+    const auto parsed = std::from_chars(token.data(), token.data() + token.size(), value);
+    if (parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size())
+        return false;
+    text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
+    return true;
+}
+
+bool read_switch(std::string_view& text, bool& value)
+{
+    unsigned next = 0;
+    if (!read_setting_number(text, next) || next > 1)
+        return false;
+    value = next != 0;
+    return true;
+}
+
+void resolve_corner_conflicts(ToolDisplays& displays)
+{
+    for (auto* display : {&displays.navigation, &displays.selection, &displays.measurement})
+        if (display->widget != OrientationWidget::off && display->fps == display->orientation)
+            display->fps = ViewCorner::none;
+}
+bool read_groups(std::string_view& text, ToolbarGroups& groups)
+{
+    return read_switch(text, groups.file) && read_switch(text, groups.camera) &&
+           read_switch(text, groups.tools) && read_switch(text, groups.visualization) &&
+           read_switch(text, groups.stages);
+}
+void read_workspace(WorkspaceSettings& stored, std::string_view text)
+{
+    WorkspaceSettings value;
+    if (read_groups(text, value.groups) && read_switch(text, value.status_bar) &&
+        read_switch(text, value.vsync) && read_setting_number(text, value.render_scale) &&
+        (value.render_scale == 100 || value.render_scale == 50 || value.render_scale == 25) &&
+        text.empty())
+        stored = value;
+}
+void read_corners(NavigationDisplay& display, std::string_view text)
+{
+    unsigned orientation = 0, fps = 0;
+    if (read_setting_number(text, orientation) && read_setting_number(text, fps) && text.empty() &&
+        orientation < 4 && fps <= 4) {
+        display.orientation = static_cast<ViewCorner>(orientation);
+        display.fps = static_cast<ViewCorner>(fps);
+    }
+}
+
+bool valid_tuning(const NavigationTuning& values, std::string_view remaining)
+{
+    return remaining.empty() && values.orbit >= 0 && values.orbit <= .05F && values.pan >= 0 &&
+           values.pan <= 10 && values.zoom >= 0 && values.zoom <= 1;
+}
+void read_tuning(NavigationDisplay& display, std::string_view text)
+{
+    auto copy = display;
+    auto& values = copy.tuning;
+    if (read_switch(text, copy.linked) && read_switch(text, copy.customized) &&
+        read_switch(text, values.enabled) && read_setting_number(text, values.orbit) &&
+        read_setting_number(text, values.pan) && read_setting_number(text, values.zoom) &&
+        read_switch(text, values.invert) && read_switch(text, values.anchor) &&
+        valid_tuning(values, text))
+        display = copy;
+}
+
+void read_tool_display(NavigationDisplay& display, std::string_view line)
+{
+    constexpr std::string_view layout = "corners=", tuning = "camera=";
+    if (line.starts_with(layout))
+        read_corners(display, line.substr(layout.size()));
+    else if (line.starts_with(tuning))
+        read_tuning(display, line.substr(tuning.size()));
+    else if (line == "orientation_widget=cube")
+        display.widget = OrientationWidget::cube;
+    else if (line == "orientation_widget=xyz")
+        display.widget = OrientationWidget::axes;
+    else if (line == "orientation_widget=off")
+        display.widget = OrientationWidget::off;
+    else if (line == "show_orbit_center=1" || line == "show_orbit_center=0")
+        display.show_pivot = line.back() == '1';
+}
+
+void read_display_preference(ViewerPreferencesState& preferences, std::string_view line)
+{
+    auto& displays = preferences.tool_displays;
+    constexpr std::string_view navigation = "navigation.", selection = "selection.",
+                               measurement = "measurement.";
+    if (line.starts_with(navigation))
+        read_tool_display(displays.navigation, line.substr(navigation.size()));
+    else if (line.starts_with(measurement))
+        read_tool_display(displays.measurement, line.substr(measurement.size()));
+    else if (line.starts_with(selection))
+        read_tool_display(displays.selection, line.substr(selection.size()));
+    else
+        read_appearance_preference(preferences.appearance, line);
+}
+
 void read_preference_line(ViewerPreferencesState& preferences, std::string_view line)
 {
     if (line.ends_with('\r'))
         line.remove_suffix(1);
+    constexpr std::string_view workspace = "workspace_v1=";
+    if (line.starts_with(workspace))
+        return read_workspace(preferences.workspace, line.substr(workspace.size()));
     constexpr std::string_view force_d24 = "force_d24_depth_buffer=";
     if (line.starts_with(force_d24)) {
         preferences.force_d24_depth_buffer = line.substr(force_d24.size()) == "1";
@@ -154,10 +259,12 @@ void read_preference_line(ViewerPreferencesState& preferences, std::string_view 
         return;
     constexpr std::string_view directory = "last_model_directory=";
     if (line.starts_with(directory)) {
-        read_model_directory_preference(preferences, line.substr(directory.size()));
+        // Older manual snapshots are a fallback until the first successful load.
+        if (preferences.last_model_directory.empty())
+            read_model_directory_preference(preferences, line.substr(directory.size()));
         return;
     }
-    read_appearance_preference(preferences.appearance, line);
+    read_display_preference(preferences, line);
 }
 } // namespace
 void load_viewer_preferences(ViewerPreferencesState& preferences)
@@ -170,25 +277,53 @@ void load_viewer_preferences(ViewerPreferencesState& preferences)
         return;
     }
     preferences.storage_path = *path;
-    std::ifstream input{*path, std::ios::binary};
     std::string line;
+    std::ifstream input{last_open_path(*path), std::ios::binary};
+    if (std::getline(input, line) && !input.eof())
+        read_model_directory_preference(preferences, line);
+    input.close();
+    input.open(*path, std::ios::binary);
     // Old records form a base; current named records always win, regardless of file order.
-    while (std::getline(input, line))
+    while (std::getline(input, line)) {
+        if (line.ends_with('\r'))
+            line.pop_back();
+        // Unqualified widget and marker options belonged to the old default Select tool.
+        read_tool_display(preferences.tool_displays.selection, line);
         (void)read_legacy_visualization_preference(preferences.visualization, line);
+    }
     input.clear();
     input.seekg(0);
     while (std::getline(input, line))
         read_preference_line(preferences, line);
+    resolve_corner_conflicts(preferences.tool_displays);
+}
+
+PreferencesWriteRequest directory_write_request(const ViewerPreferencesState& preferences)
+{
+    PreferencesWriteRequest request;
+    request.action = PreferencesStorageAction::remember_directory;
+    request.storage_path = preferences.storage_path;
+    request.last_model_directory = preferences.last_model_directory;
+    return request;
 }
 
 void remember_model_directory(ViewerPreferencesState& preferences,
                               const std::filesystem::path& model_path)
 {
-    if (!model_path.has_parent_path()) {
+    if (model_path.empty())
+        return;
+    preferences.last_model_directory = absolute_path_no_throw(model_path).parent_path();
+    if (preferences.storage_path.empty() || preferences.last_model_directory.empty())
+        return;
+
+    preferences.directory_write_error.reset();
+    if (preferences.asynchronous_writes) {
+        preferences.directory_write_pending = true;
         return;
     }
-    preferences.last_model_directory = absolute_path_no_throw(model_path.parent_path());
-    mark_viewer_preferences_changed(preferences);
+    const auto stored = store_viewer_preferences(directory_write_request(preferences));
+    if (!stored)
+        preferences.directory_write_error = stored.error();
 }
 
 void mark_viewer_preferences_changed(ViewerPreferencesState& preferences)
@@ -231,8 +366,9 @@ Result<void> request_viewer_preferences_save(ViewerPreferencesState& preferences
                                              std::string layout)
 {
     PreferencesWriteRequest request;
-    request.last_model_directory = preferences.last_model_directory;
     request.appearance = preferences.appearance;
+    request.tool_displays = preferences.tool_displays;
+    request.workspace = preferences.workspace;
     request.browser_presentation = preferences.browser_presentation;
     request.visualization = preferences.visualization;
     request.force_d24_depth_buffer = preferences.force_d24_depth_buffer;
@@ -248,10 +384,11 @@ Result<void> request_viewer_preferences_reset(ViewerPreferencesState& preference
     if (!submitted)
         return submitted;
     preferences.appearance = {};
+    preferences.tool_displays = {};
+    preferences.workspace = {};
     preferences.browser_presentation = {};
     preferences.visualization = default_visualization_state();
     preferences.force_d24_depth_buffer = false;
-    preferences.last_model_directory.clear();
     return {};
 }
 
@@ -386,8 +523,9 @@ void refresh_file_browser_entries(FileBrowserState& browser)
     browser.error.clear();
 }
 
-void initialize_open_browser(FileBrowserState& browser, const ViewerPreferencesState& preferences,
-                             const SceneSession& scene)
+namespace {
+void initialize_file_browser(FileBrowserState& browser, const ViewerPreferencesState& preferences,
+                             const SceneSession& scene, FileDialogAction action)
 {
     if (!browser.asynchronous_directory) {
         browser.external_editors = find_external_editors();
@@ -398,25 +536,33 @@ void initialize_open_browser(FileBrowserState& browser, const ViewerPreferencesS
     browser.history_index = 0;
     copy_text_to_buffer("", browser.search);
 
-    std::filesystem::path directory = fallback_open_directory();
-    if (scene.is_imported() && scene.source_path.has_parent_path()) {
-        directory = scene.source_path.parent_path();
-    } else if (!preferences.last_model_directory.empty()) {
-        directory = preferences.last_model_directory;
-    }
+    const auto source =
+        scene.is_imported() ? absolute_path_no_throw(scene.source_path) : std::filesystem::path{};
+    auto directory = preferences.last_model_directory;
+    if (source.has_parent_path() && (directory.empty() || action != FileDialogAction::open))
+        directory = source.parent_path();
+    if (directory.empty())
+        directory = fallback_open_directory();
 
     browser.initialized = true;
     set_file_browser_directory(browser, directory);
     initialize_bookmarks(browser);
-    if (scene.is_imported() && browser.open_action == FileDialogAction::open) {
+    if (action == FileDialogAction::open && source.has_parent_path() &&
+        same_path_key(source.parent_path(), browser.directory))
         select_file_browser_file(browser, scene.source_path);
-    }
+}
+} // namespace
+
+void initialize_open_browser(FileBrowserState& browser, const ViewerPreferencesState& preferences,
+                             const SceneSession& scene)
+{
+    initialize_file_browser(browser, preferences, scene, browser.open_action);
 }
 
 void initialize_save_browser(FileBrowserState& browser, const ViewerPreferencesState& preferences,
                              const SceneSession& scene)
 {
-    initialize_open_browser(browser, preferences, scene);
+    initialize_file_browser(browser, preferences, scene, FileDialogAction::save);
     browser.pending_save_path.reset();
     if (scene.is_imported()) {
         auto name = scene.save_target.value_or(scene.source_path).filename();

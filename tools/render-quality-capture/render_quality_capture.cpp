@@ -497,6 +497,9 @@ fitted_camera_matrix(const elf3d::Bounds3& bounds, const elf3d::Extent2D extent,
            << ELF3D_CAPTURE_BUILD_REVISION
            << "\",\n  \"render_statistics\": {\"draw_calls\": " << stats.draw_calls
            << ", \"triangles\": " << stats.triangles
+           << ", \"visible_primitives\": " << stats.visible_primitives
+           << ", \"texture_bindings\": " << stats.texture_bindings
+           << ", \"unique_gpu_textures\": " << stats.unique_gpu_textures
            << ", \"texture_uploads\": " << stats.gpu_texture_uploads
            << ", \"transmission_scene_copies\": " << stats.transmission_scene_copies
            << ", \"resident_transmission_bytes\": " << stats.estimated_resident_transmission_bytes
@@ -545,6 +548,12 @@ class CaptureApplication final : public elf3d::Application {
             if (!context.previous_frame_statistics()) {
                 return {};
             }
+            if (options_.verify_selection) {
+                if (const auto checked = check_selection(); !checked)
+                    return checked.error();
+                if (selection_step_ < 4)
+                    return {};
+            }
             auto& pixels = images_.frames[stage_];
             pixels.resize(static_cast<std::size_t>(options_.extent.width) * options_.extent.height *
                           4U);
@@ -581,6 +590,8 @@ class CaptureApplication final : public elf3d::Application {
         elf3d::ViewportRenderOptions options;
         options.shading_mode = options_.shading;
         options.style = options_.style;
+        if (options_.verify_selection)
+            options.primitive_highlight = elf3d::SelectionHighlight{{1.F, .55F, .05F, 1.F}, .7F};
         return context.queue_viewport_render(*scene_.viewport, *scene_.scene, scene_.camera,
                                              options);
     }
@@ -592,6 +603,48 @@ class CaptureApplication final : public elf3d::Application {
     }
 
   private:
+    // Verify a canonical hit through live mode switches on the same viewport.
+    // The final image uses the requested mode with this primitive highlighted.
+    elf3d::Result<void> check_selection()
+    {
+        const Float2 center{static_cast<float>(options_.extent.width) * .5F,
+                            static_cast<float>(options_.extent.height) * .5F};
+        const auto picked = scene_.viewport->pick(*scene_.scene, scene_.camera, center);
+        if (!picked)
+            return picked.error();
+        if (!picked.value() || (expected_ && expected_ != picked.value()))
+            return Error{ErrorCode::invalid_argument, "Missing or inconsistent center hit"};
+        expected_ = picked.value();
+        const auto id = scene_.scene->document_primitive(*expected_);
+        if (!id || !id.value())
+            return Error{ErrorCode::invalid_argument, "Center hit has no document primitive"};
+        const PrimitiveInstance instance{expected_->entity, *id.value()};
+        if (!selection_step_) {
+            if (auto set = scene_.viewport->set_selected_primitives(*scene_.scene, {&instance, 1});
+                !set)
+                return set.error();
+        } else if (scene_.viewport->selected_primitive_count() != 1 ||
+                   scene_.viewport->selected_primitive_at(0).value() != instance) {
+            return Error{ErrorCode::invalid_argument, "Primitive selection changed with lighting"};
+        }
+        const auto stats = scene_.viewport->render_statistics();
+        std::cout << "Picked primitive " << instance.primitive.debug_value() << " group "
+                  << expected_->primitive_index << " triangle " << expected_->triangle_index
+                  << " draws " << stats.draw_calls << " uploads " << stats.gpu_texture_uploads
+                  << " packets " << stats.draw_packet_rebuilds << '\n';
+        auto lighting = options_.environment;
+        if (!selection_step_)
+            lighting.lightmap_mode = LightmapMode::realtime;
+        else if (selection_step_ == 1)
+            lighting.lightmap_mode = LightmapMode::lightmap_only;
+        scene_.viewport->set_environment_lighting(lighting);
+        ++selection_step_;
+        return {};
+    }
+
+    std::optional<PickHit> expected_;
+    unsigned selection_step_ = 0;
+
     elf3d::Result<void> configure_stage() noexcept
     {
         if (stage_ < 3) {

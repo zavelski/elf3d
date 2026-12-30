@@ -1,6 +1,8 @@
+#include "renderer_cache.hpp"
 #include "renderer_detail.h"
 
 #include <cmath>
+#include <variant>
 
 namespace elf3d::renderer {
 namespace {
@@ -90,6 +92,15 @@ bool valid_shading_mode(RenderShadingMode mode) noexcept
 }
 bool valid_render_options(const ViewportRenderOptions& options) noexcept
 {
+    if (options.outline) {
+        const auto& outline = *options.outline;
+        const auto rgb = outline.linear_color;
+        if (!(outline.width_pixels > 0 && outline.width_pixels <= 16) ||
+            !valid_color({rgb.x, rgb.y, rgb.z, 1}) ||
+            !std::visit([](auto id) { return id.is_valid(); }, outline.target) ||
+            (outline.include_descendants && !std::holds_alternative<EntityId>(outline.target)))
+            return false;
+    }
     return valid_shading_mode(options.shading_mode) && valid_render_style(options.style);
 }
 ShaderPipelineKind render_pipeline_kind(const RenderRequest& request, bool extended,
@@ -130,5 +141,39 @@ void configure_inspection_draw(const RenderRequest& request, const RenderItem& i
             matrix[4] * direction.x + matrix[5] * direction.y + matrix[6] * direction.z,
             matrix[8] * direction.x + matrix[9] * direction.y + matrix[10] * direction.z};
     }
+}
+Result<void> Renderer::outline_surfaces(const scene::Storage& scene,
+                                        const std::optional<ViewportOutline>& requested,
+                                        std::span<const PreparedDraw> prepared,
+                                        std::span<graphics::DrawIndexedDescription> descriptions,
+                                        RenderStatistics& statistics)
+{
+    if (!requested)
+        return {};
+    const auto& outline = *requested;
+    const auto* entity = std::get_if<EntityId>(&outline.target);
+    std::optional<scene::VisibilityFilter> subtree;
+    if (entity && outline.include_descendants) {
+        auto filter = scene::make_visibility_filter(scene, *entity);
+        if (!filter)
+            return filter.error();
+        subtree = std::move(filter).value();
+    }
+
+    // Mark only transient submissions, never the atlas cache or selection.
+    bool outlined = false;
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+        const auto& draw = prepared[i];
+        if (draw.matches(outline) ||
+            (subtree && scene::entity_visible_in_filter(scene, *subtree, draw.entity))) {
+            descriptions[i].outline_width_pixels = outline.width_pixels;
+            descriptions[i].outline_color = outline.linear_color;
+            ++statistics.draw_calls;
+            outlined = true;
+        }
+    }
+    if (outlined)
+        ++statistics.render_passes;
+    return {};
 }
 } // namespace elf3d::renderer

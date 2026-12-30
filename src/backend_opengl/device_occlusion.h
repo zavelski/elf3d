@@ -9,6 +9,22 @@
 
 namespace elf3d::backend::opengl::device_detail {
 struct OcclusionProgram;
+struct DisplayResolveResources;
+
+// Lazily allocated per view. Reuses the completed surface depth buffer and
+// stores the alpha of visible outlined fragments separately from HDR coverage.
+struct OutlineBuffer {
+    GLuint framebuffer = 0;
+    GLuint texture = 0;
+    Float3 color;
+    float width = 0;
+    [[nodiscard]] Result<void> begin(Extent2D extent, GLuint depth_buffer,
+                                     const graphics::DrawIndexedDescription& draw) noexcept;
+    void bind(const DisplayResolveResources& resolve) const noexcept;
+    void release() noexcept;
+};
+[[nodiscard]] Result<void> begin_outline(graphics::RenderTarget& target,
+                                         const graphics::DrawIndexedDescription& draw) noexcept;
 
 // Owned by one render target. Only the two original attachments are shared.
 struct OcclusionBuffers {

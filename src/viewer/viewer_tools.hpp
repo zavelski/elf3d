@@ -15,6 +15,7 @@
 namespace elf3d::viewer {
 
 enum class ViewerTool : std::uint8_t {
+    navigation,
     selection,
     distance_measurement,
 };
@@ -174,11 +175,13 @@ struct ToolUpdateInput {
     bool navigation_captured = false;
     bool selection_changes_allowed = true;
     bool camera_moved = false;
+    float target_pixels_per_unit = 1.F;
 };
 
+inline constexpr std::size_t measurement_pin_limit = 8;
 struct MeasurementOverlay {
-    std::array<OverlayLineSegment, 2> lines;
-    std::array<OverlayPointMarker, 3> markers;
+    std::array<OverlayLineSegment, measurement_pin_limit + 1> lines;
+    std::array<OverlayPointMarker, measurement_pin_limit * 2 + 2> markers;
     std::size_t line_count = 0;
     std::size_t marker_count = 0;
 
@@ -199,6 +202,25 @@ class MeasurementTool final {
     [[nodiscard]] DistanceMeasurementSettings settings() const noexcept;
 
     void cancel_incomplete() noexcept;
+    [[nodiscard]] bool pin() noexcept;
+    void remove_pin(std::size_t index) noexcept;
+    [[nodiscard]] std::size_t pin_count() const noexcept
+    {
+        return pin_count_;
+    }
+    [[nodiscard]] std::uint64_t pin_revision() const noexcept
+    {
+        return pin_revision_;
+    }
+    [[nodiscard]] DistanceMeasurementSnapshot pinned(const Scene& scene, const Viewport& viewport,
+                                                     std::size_t index) const noexcept;
+    [[nodiscard]] bool moving() const noexcept
+    {
+        return moving_.has_value();
+    }
+    void begin_move(bool second) noexcept;
+    [[nodiscard]] Result<void> move_to(const Scene& scene, const PickHit& hit) noexcept;
+    void end_move(bool commit) noexcept;
     void clear() noexcept;
     void clear_scene(SceneId scene) noexcept;
 
@@ -249,6 +271,8 @@ class MeasurementTool final {
     static void preview_snapshot(DistanceMeasurementSnapshot& snapshot, const ResolvedAnchor& first,
                                  const std::optional<ResolvedAnchor>& preview) noexcept;
 
+    void append_pins(const Scene& scene, const Viewport& viewport,
+                     MeasurementOverlay& result) const noexcept;
     void store_diagnostic(Error error) noexcept;
 
     DistanceMeasurementSettings settings_;
@@ -260,12 +284,30 @@ class MeasurementTool final {
     std::uint64_t last_preview_scene_revision_ = 0;
     std::uint64_t last_preview_viewport_revision_ = 0;
     MeasurementStatistics statistics_;
+    struct Pin {
+        SurfaceAnchor a, b;
+    };
+    std::array<Pin, measurement_pin_limit> pins_{};
+    std::size_t pin_count_ = 0;
+    std::uint64_t pin_revision_ = 0;
+    std::optional<SurfaceAnchor> moving_;
+    bool moving_second_ = false;
 };
 
 class ToolCoordinator final {
   public:
     [[nodiscard]] ViewerTool active_tool() const noexcept;
     void activate(ViewerTool tool) noexcept;
+    [[nodiscard]] std::optional<EntityId> last_hidden(SceneId scene) const noexcept;
+    void check_hidden(const Scene& scene) noexcept;
+    [[nodiscard]] std::uint64_t pivot_revision() const noexcept
+    {
+        return pivot_revision_;
+    }
+    void cancel_click() noexcept
+    {
+        primary_press_position_.reset();
+    }
     void cancel() noexcept;
     void clear_scene(SceneId scene) noexcept;
     [[nodiscard]] Result<void> update(Scene& scene, Viewport& viewport,
@@ -286,10 +328,13 @@ class ToolCoordinator final {
                                                           const ToolUpdateInput& context,
                                                           bool primary_down) noexcept;
 
-    ViewerTool active_tool_ = ViewerTool::selection;
+    ViewerTool active_tool_ = ViewerTool::navigation;
     SelectionTool selection_;
     MeasurementTool measurement_;
     std::optional<Float2> primary_press_position_;
+    SceneId hidden_scene_;
+    std::optional<EntityId> last_hidden_;
+    std::uint64_t pivot_revision_ = 0;
 };
 
 [[nodiscard]] const char* tool_name(ViewerTool tool) noexcept;

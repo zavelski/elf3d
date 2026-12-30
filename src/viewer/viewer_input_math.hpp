@@ -6,6 +6,13 @@
 
 namespace elf3d::viewer {
 
+// Projection coordinates address pixel centers in the actual render target.
+[[nodiscard]] inline Float2 target_to_window(Float2 pixel, Extent2D target, Float2 size) noexcept
+{
+    return {(pixel.x + .5F) * size.x / static_cast<float>(target.width),
+            (pixel.y + .5F) * size.y / static_cast<float>(target.height)};
+}
+
 [[nodiscard]] std::uint32_t to_pixel_dimension(float logical_size,
                                                float framebuffer_scale) noexcept;
 [[nodiscard]] Extent2D content_extent_in_pixels(Float2 logical_size,

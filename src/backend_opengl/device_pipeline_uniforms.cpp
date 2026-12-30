@@ -127,4 +127,86 @@ void set_pipeline_sampler(GLuint program, const UniformLocations& uniforms,
     ELF3D_ASSERT(index < samplers.size());
     glProgramUniform1i(program, uniforms.*samplers[index], static_cast<GLint>(index));
 }
+void upload_indexed_frame_uniforms(const PipelineView& pipeline,
+                                   const graphics::DrawIndexedDescription& description) noexcept
+{
+    const UniformLocations& uniforms = pipeline.uniforms;
+    glUniformMatrix4fv(uniforms.view, 1, GL_FALSE, description.view_matrix.data());
+    glUniformMatrix4fv(uniforms.projection, 1, GL_FALSE, description.projection_matrix.data());
+    glUniform3f(uniforms.camera_world_position, description.camera_world_position.x,
+                description.camera_world_position.y, description.camera_world_position.z);
+    glUniform1f(uniforms.camera_near_plane, description.camera_near_plane);
+    glUniform3f(uniforms.light_direction, description.light_direction.x,
+                description.light_direction.y, description.light_direction.z);
+    glUniform4f(uniforms.light_color, description.light_color.red, description.light_color.green,
+                description.light_color.blue, description.light_color.alpha);
+    glUniform1f(uniforms.ambient_intensity, description.ambient_intensity);
+    glUniform1f(uniforms.diffuse_intensity, description.diffuse_intensity);
+    if (!pipeline.environment_intensity->has_value() ||
+        pipeline.environment_intensity->value() != description.environment_intensity) {
+        glUniform1f(uniforms.environment_intensity, description.environment_intensity);
+        *pipeline.environment_intensity = description.environment_intensity;
+    }
+    if (!pipeline.environment_rotation->has_value() ||
+        pipeline.environment_rotation->value() != description.environment_rotation_radians) {
+        glUniform1f(uniforms.environment_rotation, description.environment_rotation_radians);
+        *pipeline.environment_rotation = description.environment_rotation_radians;
+    }
+}
+
+void upload_texture_mapping_uniforms(const UniformLocations& uniforms,
+                                     const graphics::DrawIndexedDescription& description) noexcept
+{
+    std::array<GLint, graphics::material_texture_count> texcoord_sets{};
+    std::array<float, graphics::material_texture_count * 2> texture_offsets{};
+    std::array<float, graphics::material_texture_count * 2> texture_scales{};
+    std::array<float, graphics::material_texture_count> texture_rotations{};
+    for (std::size_t index = 0; index < description.texture_mappings.size(); ++index) {
+        const TextureMapping& mapping = description.texture_mappings[index];
+        texcoord_sets[index] = static_cast<GLint>(mapping.texcoord_set);
+        texture_offsets[index * 2] = mapping.transform.offset.x;
+        texture_offsets[index * 2 + 1] = mapping.transform.offset.y;
+        texture_scales[index * 2] = mapping.transform.scale.x;
+        texture_scales[index * 2 + 1] = mapping.transform.scale.y;
+        texture_rotations[index] = mapping.transform.rotation_radians;
+    }
+    const GLsizei material_count = uniforms.has_extension_textures >= 0 ? 12 : 5;
+    glUniform1iv(uniforms.texture_texcoord_sets, material_count, texcoord_sets.data());
+    glUniform2fv(uniforms.texture_offsets, material_count, texture_offsets.data());
+    glUniform2fv(uniforms.texture_scales, material_count, texture_scales.data());
+    glUniform1fv(uniforms.texture_rotations, material_count, texture_rotations.data());
+}
+
+void upload_indexed_clipping_uniforms(const UniformLocations& uniforms,
+                                      const graphics::DrawIndexedDescription& description) noexcept
+{
+    glUniform1i(uniforms.clipping_section_plane_enabled,
+                description.clipping_section_plane_enabled ? 1 : 0);
+    glUniform3f(uniforms.clipping_section_plane_normal, description.clipping_section_plane_normal.x,
+                description.clipping_section_plane_normal.y,
+                description.clipping_section_plane_normal.z);
+    glUniform1f(uniforms.clipping_section_plane_offset, description.clipping_section_plane_offset);
+    glUniform1i(uniforms.clipping_retain_positive_half_space,
+                description.clipping_retain_positive_half_space ? 1 : 0);
+    const std::uint32_t box_count =
+        std::min(description.clipping_box_count, maximum_clipping_boxes);
+    std::array<float, maximum_clipping_boxes * 3> minimums{};
+    std::array<float, maximum_clipping_boxes * 3> maximums{};
+    for (std::uint32_t index = 0; index < box_count; ++index) {
+        const Bounds3& box = description.clipping_boxes[index];
+        const std::size_t base = static_cast<std::size_t>(index) * 3U;
+        minimums[base] = box.minimum.x;
+        minimums[base + 1U] = box.minimum.y;
+        minimums[base + 2U] = box.minimum.z;
+        maximums[base] = box.maximum.x;
+        maximums[base + 1U] = box.maximum.y;
+        maximums[base + 2U] = box.maximum.z;
+    }
+    glUniform1i(uniforms.clipping_box_count, static_cast<GLint>(box_count));
+    glUniform3fv(uniforms.clipping_box_minimums, static_cast<GLsizei>(maximum_clipping_boxes),
+                 minimums.data());
+    glUniform3fv(uniforms.clipping_box_maximums, static_cast<GLsizei>(maximum_clipping_boxes),
+                 maximums.data());
+}
+
 } // namespace elf3d::backend::opengl::device_detail

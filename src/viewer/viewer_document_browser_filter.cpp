@@ -167,6 +167,7 @@ void match_step(BrowserProjection& projection, const DocumentBrowserState& state
                    row_query(row, state, scene, projection.search.data()) &&
                    matches_visibility(projection, state, position) &&
                    material_matches(row, state, projection.material_filter);
+    row.direct_match = row.included && projection.search[0] != 0;
 }
 
 void ancestor_step(BrowserProjection& projection)
@@ -183,6 +184,8 @@ void ancestor_step(BrowserProjection& projection)
 
 void finish_projection(BrowserProjection& projection)
 {
+    projection.matches.swap(projection.pending_matches);
+    projection.match_index.reset();
     projection.visible.swap(projection.pending_visible);
     projection.pending_visible.clear();
     projection.visible_ordinals.swap(projection.pending_ordinals);
@@ -214,6 +217,8 @@ void visible_step(BrowserProjection& projection)
     if (row.shown) {
         projection.pending_ordinals.push_back(projection.pending_visible.size());
         projection.pending_visible.push_back(projection.cursor);
+        if (row.direct_match && projection.sort == BrowserSort::source)
+            projection.pending_matches.push_back(projection.cursor);
     } else {
         projection.pending_ordinals.push_back(std::nullopt);
     }
@@ -223,8 +228,10 @@ void visible_step(BrowserProjection& projection)
 void fill_sorted_ordinals(BrowserProjection& projection)
 {
     if (projection.cursor < projection.pending_visible.size()) {
-        projection.pending_ordinals[projection.pending_visible[projection.cursor]] =
-            projection.cursor;
+        const auto row = projection.pending_visible[projection.cursor];
+        if (projection.rows[row].direct_match)
+            projection.pending_matches.push_back(row);
+        projection.pending_ordinals[row] = projection.cursor;
         ++projection.cursor;
     } else {
         finish_projection(projection);
@@ -359,6 +366,7 @@ void advance_browser_projection(BrowserProjection& projection, const DocumentBro
         projection.cursor = 0;
         projection.phase = BrowserProjection::Phase::match;
         projection.pending_visible.clear();
+        projection.pending_matches.clear();
         projection.pending_ordinals.clear();
         projection.sort_output.clear();
         projection.dirty = false;

@@ -1,13 +1,74 @@
 #include "viewer_runtime_state.hpp"
 #include "viewer_viewport.hpp"
 #include <optional>
+#include <string>
 #include <utility>
 namespace elf3d::viewer {
+void capture_context_diagnostics(const GraphicsContextSnapshot& graphics,
+                                 ViewerGraphicsDiagnosticsState& diagnostics)
+{
+    diagnostics.gl_vendor = graphics.vendor_name;
+    diagnostics.gl_renderer = graphics.device_name;
+    diagnostics.gl_version = graphics.api_version;
+    diagnostics.glsl_version_report = graphics.shading_language_version;
+    diagnostics.default_red_bits = graphics.red_bits;
+    diagnostics.default_green_bits = graphics.green_bits;
+    diagnostics.default_blue_bits = graphics.blue_bits;
+    diagnostics.default_alpha_bits = graphics.alpha_bits;
+    diagnostics.default_depth_bits = graphics.depth_bits;
+    diagnostics.default_stencil_bits = graphics.stencil_bits;
+    diagnostics.default_samples = graphics.samples;
+    diagnostics.default_srgb_capable = graphics.default_framebuffer_srgb ? 1 : 0;
+    diagnostics.maximum_texture_size = graphics.maximum_texture_extent;
+    diagnostics.viewport_uses_reversed_z = graphics.viewport_uses_reversed_z;
+}
+
+ViewerProductInfo viewer_product([[maybe_unused]] const ViewerAssembly& runtime) noexcept
+{
+    // Each generator replaces the master name and supplies its own ELF3D_VERSION.
+    ViewerProductInfo product{"Elf3D Viewer", "About Elf3D Viewer", ELF3D_VERSION};
+    return product;
+}
+
+std::string viewer_window_title(const ViewerAssembly& runtime)
+{
+    std::string title{viewer_product(runtime).name};
+    if (runtime.scene.is_imported()) {
+        title += " - " + path_to_utf8(runtime.scene.source_path.filename());
+        if (runtime.scene.has_unsaved_changes()) {
+            title += " *";
+        }
+    }
+    return title;
+}
+
+[[nodiscard]] Result<void> synchronize_window_title(ViewerAssembly& runtime,
+                                                    ApplicationUpdateContext& context)
+{
+    context.set_dark_title_bar(runtime.preferences.appearance.theme == ViewerTheme::dark);
+    auto title = viewer_window_title(runtime);
+    if (title == runtime.shell.window_title) {
+        return {};
+    }
+    // Interface switches clear the cached title. Opening or editing a file does not.
+    if (runtime.shell.window_title.empty()) {
+        if (const auto icon = context.set_window_icon(viewer_window_icon(frame_context(runtime)));
+            !icon)
+            return icon.error();
+    }
+    if (const auto queued = context.set_window_title(title); !queued) {
+        return queued.error();
+    }
+    runtime.shell.window_title = std::move(title);
+    return {};
+}
+
 [[nodiscard]] ViewerFrameContext frame_context(ViewerAssembly& runtime) noexcept
 {
-    ViewerFrameContext result{runtime.shell,       runtime.rendering,     runtime.performance,
-                              runtime.diagnostics, runtime.notifications, runtime.interaction,
-                              runtime.hierarchy,   runtime.presentation,  runtime.pending_files};
+    ViewerFrameContext result{runtime.shell,          runtime.rendering,     runtime.performance,
+                              runtime.diagnostics,    runtime.notifications, runtime.interaction,
+                              runtime.hierarchy,      runtime.presentation,  runtime.pending_files,
+                              viewer_product(runtime)};
     result.lightmapped_primitives = runtime.scene.source_statistics.lightmapped_primitives;
     return result;
 }
@@ -77,7 +138,23 @@ namespace elf3d::viewer {
     return result;
 }
 
-[[nodiscard]] Result<void> initialize_viewer_engine(ViewerAssembly& runtime, Engine& engine)
+[[nodiscard]] Result<void> apply_viewer_workspace(ViewerAssembly& runtime)
+{
+    runtime.rendering.visualization = runtime.preferences.visualization;
+    runtime.shell.tool_displays = runtime.preferences.tool_displays;
+    runtime.shell.show_status_bar = runtime.preferences.workspace.status_bar;
+    runtime.rendering.vsync_enabled = runtime.preferences.workspace.vsync;
+    runtime.rendering.diagnostic_render_scale_percent = runtime.preferences.workspace.render_scale;
+    if (auto applied =
+            apply_tool_navigation(runtime.shell, *runtime.viewport, runtime.tools.active_tool());
+        !applied)
+        return applied.error();
+    restore_visualization_settings(runtime.rendering);
+    resolve_visualization_theme(runtime.rendering, runtime.preferences.appearance.theme);
+    return {};
+}
+
+Result<void> initialize_viewer_engine(ViewerAssembly& runtime, Engine& engine)
 {
     runtime.engine = &engine;
     elf3d::Result<std::unique_ptr<elf3d::Viewport>> viewport = runtime.engine->create_viewport({});

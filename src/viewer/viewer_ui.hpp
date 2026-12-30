@@ -43,6 +43,18 @@ class ScopedFont final {
 
 void set_default_dock(ImGuiID dock_id, bool force);
 void tooltip(const char* text);
+[[nodiscard]] bool toolbar_hint_due();
+[[nodiscard]] bool toolbar_options_corner_clicked();
+[[nodiscard]] bool options_menu_item(const char* label, bool selected);
+[[nodiscard]] bool begin_toolbar_options(const char* name);
+struct ParameterRange final {
+    float minimum;
+    float maximum;
+    float initial;
+};
+bool parameter_slider(const char* label, float& value, ParameterRange range,
+                      const char* format = "%.2f", float drag_speed = 0);
+bool parameter_combo(const char* label, int* value, const char* const items[], int count);
 [[nodiscard]] const char* error_category(ErrorCode code) noexcept;
 void push_professional_dialog_style();
 void pop_professional_dialog_style();

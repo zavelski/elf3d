@@ -33,7 +33,7 @@ struct SetBackfaceCullingCommand {
 };
 struct ResetViewCommand {};
 struct ActivateViewerToolCommand {
-    ViewerTool tool = ViewerTool::selection;
+    ViewerTool tool = ViewerTool::navigation;
 };
 struct ClearSelectionCommand {};
 struct SelectAllEntitiesCommand {};

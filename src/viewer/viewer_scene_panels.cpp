@@ -187,24 +187,44 @@ void draw_import_diagnostics(const SceneSession& scene)
     }
 }
 
+namespace {
+void draw_model_summary(ViewerFrameContext& state, const SceneSession& scene)
+{
+    (void)state;
+    if (!scene.is_imported()) {
+        ImGui::TextDisabled("Open a model to see its statistics.");
+    } else {
+        const auto document = scene.scene->document();
+        const auto& stats = scene.source_statistics;
+        ImGui::Text("Meshes      %zu", document ? document->mesh_count() : 0);
+        ImGui::Text("Primitives  %llu", static_cast<unsigned long long>(stats.primitives));
+        ImGui::Text("Triangles   %llu", static_cast<unsigned long long>(stats.triangles));
+        ImGui::Text("Vertices    %llu", static_cast<unsigned long long>(stats.vertices));
+    }
+}
+} // namespace
+
 void build_model_information(ImGuiID dockspace_id, ViewerFrameContext& state,
                              const SceneSession& scene)
 {
     if (!state.shell.show_model_information) {
         return;
     }
-    set_default_dock(state.shell.dock_center_id != 0 ? state.shell.dock_center_id : dockspace_id,
+    set_default_dock(state.shell.dock_right_bottom_id != 0 ? state.shell.dock_right_bottom_id
+                                                           : dockspace_id,
                      state.shell.apply_dock_layout);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{1.0F, 1.0F, 1.0F, 1.0F});
     if (begin_panel_window("Model Information", &state.shell.show_model_information,
                            state.presentation.panel_title_font)) {
         const ScopedFont panel_font{state.presentation.panel_content_font};
-        draw_model_source_information(scene);
-        draw_model_render_statistics(state);
-        draw_import_diagnostics(scene);
+        draw_model_summary(state, scene);
+        if (scene.is_imported() && ImGui::CollapsingHeader("Scene details"))
+            draw_model_source_information(scene);
+        if (ImGui::CollapsingHeader("Rendering statistics"))
+            draw_model_render_statistics(state);
+        if (scene.load_report.diagnostic_count() && ImGui::CollapsingHeader("Import diagnostics"))
+            draw_import_diagnostics(scene);
     }
     ImGui::End();
-    ImGui::PopStyleColor();
 }
 
 } // namespace elf3d::viewer

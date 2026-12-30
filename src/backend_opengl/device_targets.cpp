@@ -263,6 +263,7 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
         RenderStateGuard state_guard;
         configure_framebuffer_clear_state(framebuffer_, extent_);
         background_color_ = color;
+        outline_.width = 0;
         // Keep geometric coverage in HDR alpha. Resolve restores the requested
         // background alpha; RGB and material blending retain the existing path.
         glClearColor(color.red, color.green, color.blue, 0.0F);
@@ -293,6 +294,11 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
                 return created.error();
         }
         return occlusion_.surfaces;
+    }
+
+    Result<void> begin_mask(const graphics::DrawIndexedDescription& draw) noexcept
+    {
+        return outline_.begin(extent_, depth_renderbuffer_, draw);
     }
 
     void composite_occlusion(Float2 projection, float strength) const noexcept
@@ -423,22 +429,8 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
 
         RenderStateGuard state_guard;
         state_guard.configure_clip_space(state_->depth());
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, display_framebuffer_);
-        glViewport(0, 0, static_cast<GLsizei>(extent_.width), static_cast<GLsizei>(extent_.height));
-        glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_FRAMEBUFFER_SRGB);
-        glDisable(GL_BLEND);
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_CULL_FACE);
-        glDisable(GL_STENCIL_TEST);
-        glDisable(GL_DEPTH_CLAMP);
-        glDisable(GL_POLYGON_OFFSET_FILL);
-        glDisable(GL_PRIMITIVE_RESTART);
-        glDisable(GL_RASTERIZER_DISCARD);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glDepthMask(GL_FALSE);
-        glUseProgram(state_->shared_resources().display_resolve.program);
-        glBindVertexArray(state_->shared_resources().display_resolve.vertex_array);
+        configure_display_pass(display_framebuffer_, extent_,
+                               state_->shared_resources().display_resolve);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, linear_color_texture_);
         glUniform1i(state_->shared_resources().display_resolve.texture_uniform, 0);
@@ -453,6 +445,7 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
 
         glUniform1i(state_->shared_resources().display_resolve.tone_mapping_uniform, tone_mapping);
         const auto& resolve = state_->shared_resources().display_resolve;
+        outline_.bind(resolve);
         glUniform4f(resolve.background_color_uniform, background_color_.red,
                     background_color_.green, background_color_.blue, background_color_.alpha);
         glUniform1i(resolve.background_fixed_uniform,
@@ -491,6 +484,7 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
             state_->unregister_texture(color_texture_handle_);
         }
         if (state_->can_destroy_objects()) {
+            outline_.release();
             if (occlusion_.surfaces != 0)
                 occlusion_.release();
             delete_render_target_objects(framebuffer_, linear_color_texture_, display_framebuffer_,
@@ -517,6 +511,7 @@ class OpenGLRenderTarget final : public graphics::RenderTarget, public ColorText
     TextureHandle color_texture_handle_;
     std::unique_ptr<graphics::Texture2D> transmission_scene_;
     OcclusionBuffers occlusion_;
+    OutlineBuffer outline_;
     DisplayTransform display_transform_;
     Color4 background_color_;
     bool display_stale_ = false;
@@ -774,6 +769,12 @@ Result<PickingTargetView> picking_target_view(graphics::PickingTarget& target) n
 void mark_render_target_stale(graphics::RenderTarget& target) noexcept
 {
     static_cast<OpenGLRenderTarget&>(target).mark_display_stale();
+}
+
+Result<void> begin_outline(graphics::RenderTarget& target,
+                           const graphics::DrawIndexedDescription& draw) noexcept
+{
+    return static_cast<OpenGLRenderTarget&>(target).begin_mask(draw);
 }
 
 Result<GLuint> prepare_occlusion_target(graphics::RenderTarget& target) noexcept

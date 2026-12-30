@@ -150,12 +150,112 @@ void open_empty_scene(BrowserPanelContext& context)
 } // namespace
 void clear_browser_filters(BrowserProjection& projection)
 {
+    projection.previous_filters.reset();
+    projection.find_direction = 0;
     projection.search.fill('\0');
     projection.material_filter.reset();
     projection.filter = BrowserFilter::all;
     projection.visibility_filter = BrowserVisibilityFilter::all;
     projection.dirty = true;
 }
+namespace {
+void next_match(BrowserPanelContext& context, BrowserProjection& projection)
+{
+    const auto count = projection.matches.size();
+    if (count && projection.search[0]) {
+        const bool back = projection.find_direction < 0;
+        const auto index = projection.match_index.value_or(back ? 0 : count - 1);
+        projection.match_index = (index + (back ? count - 1 : 1)) % count;
+        const auto row = projection.matches[*projection.match_index];
+        projection.path_row = row;
+        auto& state = context.frame.hierarchy.browser;
+        state.scroll_to = projection.rows[row].key;
+        state.scroll_row = row;
+    }
+    projection.find_direction = 0;
+}
+
+bool path_is_current(const BrowserPanelContext& context, const BrowserProjection& projection)
+{
+    const auto primary = context.tools.selection().browser_primary();
+    return !(!projection.path_row || *projection.path_row >= projection.rows.size() || !primary ||
+             projection.rows[*projection.path_row].key != primary);
+}
+
+void browser_path(BrowserPanelContext& context, BrowserProjection& projection)
+{
+    if (!path_is_current(context, projection))
+        return;
+    auto& state = context.frame.hierarchy.browser;
+    std::array<std::size_t, 4> parents{};
+    auto parent = projection.rows[*projection.path_row].parent;
+    std::size_t count = 0;
+    while (parent && count < parents.size()) {
+        parents[count++] = *parent;
+        parent = projection.rows[*parent].parent;
+    }
+    float room = ImGui::GetContentRegionAvail().x - ImGui::GetItemRectSize().x;
+    while (count) {
+        const auto& row = projection.rows[parents[--count]];
+        const auto label = browser_row_name(state, row, *context.scene.scene);
+        if (!row.key || label.empty())
+            continue;
+        const auto extent = ImGui::CalcTextSize(label.data(), label.data() + label.size());
+        const float width =
+            extent.x + 2 * ImGui::GetStyle().FramePadding.x + ImGui::GetStyle().ItemSpacing.x;
+        if (width > room)
+            continue;
+        room -= width;
+        ImGui::SameLine();
+        ImGui::PushID(static_cast<int>(count));
+        if (ImGui::SmallButton(std::string(label).c_str()))
+            request_browser_reveal(state, *row.key, context.scene.scene->id());
+        ImGui::PopID();
+    }
+}
+
+void browser_status(BrowserPanelContext& context, BrowserProjection& projection)
+{
+    const bool waiting = projection.phase != BrowserProjection::Phase::complete ||
+                         projection.dirty || projection.bulk_expansion;
+    ImGui::AlignTextToFramePadding();
+    if (waiting) {
+        ImGui::TextDisabled("Updating...");
+        return;
+    }
+    if (projection.find_direction)
+        next_match(context, projection);
+    if (projection.previous_filters) {
+        if (ImGui::SmallButton("Restore filters")) {
+            const auto& previous = *projection.previous_filters;
+            projection.search = previous.search;
+            projection.filter = previous.filter;
+            projection.visibility_filter = previous.visibility;
+            projection.material_filter = previous.material;
+            projection.restore_scroll = previous.scroll;
+            projection.previous_filters.reset();
+            projection.dirty = true;
+            auto& state = context.frame.hierarchy.browser;
+            state.scroll_row.reset();
+            state.scroll_to.reset();
+            state.reveal_notice.clear();
+        }
+        tooltip("Reveal cleared filters. Restore the previous search and scroll position.");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Dismiss"))
+            projection.previous_filters.reset();
+    } else if (projection.search[0]) {
+        if (projection.match_index)
+            ImGui::Text("%zu / %zu", *projection.match_index + 1, projection.matches.size());
+        else
+            ImGui::Text("%zu matches", projection.matches.size());
+    } else {
+        ImGui::Text("%zu rows", projection.visible.size());
+        browser_path(context, projection);
+    }
+}
+} // namespace
+
 void draw_browser_controls(BrowserPanelContext& context, BrowserProjection& projection,
                            bool resources)
 {
@@ -173,15 +273,31 @@ void draw_browser_controls(BrowserPanelContext& context, BrowserProjection& proj
     visibility_filter(projection, compact);
     observe_filter(context, 1);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(-1);
+    ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - spacing);
     if (ImGui::InputTextWithHint("##search", "Search", projection.search.data(),
-                                 projection.search.size()))
+                                 projection.search.size(), ImGuiInputTextFlags_EnterReturnsTrue)) {
+        projection.find_direction = ImGui::GetIO().KeyShift ? -1 : 1;
+        ImGui::SetKeyboardFocusHere(-1);
+    }
+    if (ImGui::IsItemEdited()) {
         projection.dirty = true;
+        projection.previous_filters.reset();
+    }
     observe_filter(context, 2);
-    tooltip("Search names or object types. Press Escape while editing to cancel input.");
+    tooltip("Search names or types. Enter for next match, Shift+Enter for previous.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!projection.search[0]);
+    if (ImGui::Button("x##search", {ImGui::GetFrameHeight(), 0})) {
+        projection.search.fill(0);
+        projection.dirty = true;
+        projection.previous_filters.reset();
+    }
+    ImGui::EndDisabled();
+    tooltip("Clear search");
     if (!projection.primitive_list)
         expansion_controls(context, projection, right);
     visibility_actions(context, {right, !projection.primitive_list});
+    browser_status(context, projection);
 }
 void draw_browser_empty(BrowserPanelContext& context, BrowserContentState content, bool resources)
 {

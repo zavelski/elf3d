@@ -86,6 +86,69 @@ DistanceMeasurementSettings MeasurementTool::settings() const noexcept
     return settings_;
 }
 
+bool MeasurementTool::pin() noexcept
+{
+    if (!first_ || !second_ || moving_ || pin_count_ >= pins_.size())
+        return false;
+    pins_[pin_count_++] = {*first_, *second_};
+    ++pin_revision_;
+    clear();
+    return true;
+}
+
+void MeasurementTool::remove_pin(std::size_t index) noexcept
+{
+    if (index >= pin_count_)
+        return;
+    for (auto i = index + 1; i < pin_count_; ++i)
+        pins_[i - 1] = pins_[i];
+    --pin_count_;
+    ++pin_revision_;
+}
+
+DistanceMeasurementSnapshot MeasurementTool::pinned(const Scene& scene, const Viewport& viewport,
+                                                    std::size_t index) const noexcept
+{
+    DistanceMeasurementSnapshot result;
+    if (index >= pin_count_)
+        return result;
+    const auto a = resolve_anchor(scene, viewport, pins_[index].a);
+    const auto b = resolve_anchor(scene, viewport, pins_[index].b);
+    if (a && b) {
+        result.state = DistanceMeasurementState::complete;
+        result.first_point = a.value().point;
+        result.second_point = b.value().point;
+        complete_snapshot(result, a.value(), b.value());
+    }
+    return result;
+}
+
+void MeasurementTool::begin_move(bool second) noexcept
+{
+    if (first_ && second_ && !moving_) {
+        moving_second_ = second;
+        moving_ = second ? second_ : first_;
+    }
+}
+
+Result<void> MeasurementTool::move_to(const Scene& scene, const PickHit& hit) noexcept
+{
+    if (!moving_ || moving_->scene != scene.id())
+        return {};
+    auto anchor = scene.create_surface_anchor(hit);
+    if (!anchor)
+        return anchor.error();
+    (moving_second_ ? second_ : first_) = anchor.value();
+    return {};
+}
+
+void MeasurementTool::end_move(bool commit) noexcept
+{
+    if (moving_ && !commit)
+        (moving_second_ ? second_ : first_) = moving_;
+    moving_.reset();
+}
+
 void MeasurementTool::cancel_incomplete() noexcept
 {
     if (first_.has_value() && !second_.has_value()) {
@@ -98,6 +161,7 @@ void MeasurementTool::cancel_incomplete() noexcept
 
 void MeasurementTool::clear() noexcept
 {
+    moving_.reset();
     first_.reset();
     second_.reset();
     preview_.reset();
@@ -107,6 +171,9 @@ void MeasurementTool::clear() noexcept
 
 void MeasurementTool::clear_scene(SceneId scene) noexcept
 {
+    for (auto i = pin_count_; i > 0; --i)
+        if (pins_[i - 1].a.scene == scene)
+            remove_pin(i - 1);
     if ((first_.has_value() && first_->scene == scene) ||
         (second_.has_value() && second_->scene == scene) ||
         (preview_.has_value() && preview_->scene == scene)) {
@@ -139,7 +206,7 @@ Result<void> MeasurementTool::place_hit(const Scene& scene, const PickHit& hit) 
 
 Result<void> MeasurementTool::update_preview(const Scene& scene, const PickHit& hit) noexcept
 {
-    if (!first_.has_value() || second_.has_value()) {
+    if (second_.has_value()) {
         preview_.reset();
         return {};
     }
@@ -148,13 +215,16 @@ Result<void> MeasurementTool::update_preview(const Scene& scene, const PickHit& 
     if (!anchor) {
         return anchor.error();
     }
-    preview_ = anchor.value().scene == first_->scene ? std::optional<SurfaceAnchor>{anchor.value()}
-                                                     : std::nullopt;
+    preview_ = !first_ || anchor.value().scene == first_->scene
+                   ? std::optional<SurfaceAnchor>{anchor.value()}
+                   : std::nullopt;
     return {};
 }
 
 void MeasurementTool::clear_preview() noexcept
 {
+    if (preview_)
+        last_preview_position_.reset();
     preview_.reset();
 }
 
@@ -167,8 +237,7 @@ bool MeasurementTool::wants_preview_pick(const Scene& scene, const Viewport& vie
                                          Float2 position_pixels,
                                          bool input_allows_preview) const noexcept
 {
-    if (!input_allows_preview || !first_.has_value() || second_.has_value() ||
-        !finite_float2(position_pixels)) {
+    if (!input_allows_preview || second_.has_value() || !finite_float2(position_pixels)) {
         return false;
     }
     return !last_preview_position_.has_value() || *last_preview_position_ != position_pixels ||
@@ -296,14 +365,14 @@ DistanceMeasurementSnapshot MeasurementTool::snapshot(const Scene& scene, const 
 
     const ResolvedAnchorSlot& first_slot = first_result.value();
     const ResolvedAnchorSlot& second_slot = second_result.value();
-    const std::optional<ResolvedAnchor> preview =
-        second_slot.anchor.has_value() ? std::nullopt
-                                       : resolve_preview_anchor(scene, viewport, preview_);
+    const auto preview = resolve_preview_anchor(scene, viewport, preview_);
     assign_snapshot_points(result, first_slot.anchor, second_slot.anchor, preview);
     if (first_slot.anchor.has_value() && second_slot.anchor.has_value()) {
         complete_snapshot(result, *first_slot.anchor, *second_slot.anchor);
     } else if (first_slot.anchor.has_value()) {
         preview_snapshot(result, *first_slot.anchor, preview);
+    } else {
+        result.overlay_visible = active && preview.has_value() && preview->visible;
     }
     if (!valid_measurement_distances(result)) {
         result = {};
@@ -311,6 +380,25 @@ DistanceMeasurementSnapshot MeasurementTool::snapshot(const Scene& scene, const 
                                   "A measurement resolved to a non-finite distance"};
     }
     return result;
+}
+
+void MeasurementTool::append_pins(const Scene& scene, const Viewport& viewport,
+                                  MeasurementOverlay& result) const noexcept
+{
+    for (std::size_t i = 0; i < pin_count_; ++i) {
+        const auto pin = pinned(scene, viewport, i);
+        if (!pin.overlay_visible)
+            continue;
+        const auto a = pin.first_point->world_position;
+        const auto b = pin.second_point->world_position;
+        auto color = settings_.line_color;
+        color.alpha *= .7F;
+        result.lines[result.line_count++] = {a, b, color, settings_.line_thickness_pixels,
+                                             settings_.depth_mode};
+        for (auto p : {a, b})
+            result.markers[result.marker_count++] = {
+                p, color, settings_.marker_radius_pixels * .65F, settings_.depth_mode};
+    }
 }
 
 Result<MeasurementOverlay> MeasurementTool::overlay(const Scene& scene,
@@ -323,7 +411,12 @@ Result<MeasurementOverlay> MeasurementTool::overlay(const Scene& scene,
     }
 
     MeasurementOverlay result;
+    append_pins(scene, viewport, result);
     if (!value.overlay_visible || !value.first_point.has_value()) {
+        if (value.overlay_visible && value.preview_point)
+            result.markers[result.marker_count++] = {
+                value.preview_point->world_position, settings_.first_point_color,
+                settings_.marker_radius_pixels, settings_.depth_mode};
         return result;
     }
 
@@ -334,9 +427,11 @@ Result<MeasurementOverlay> MeasurementTool::overlay(const Scene& scene,
                                settings_.marker_radius_pixels, settings_.depth_mode};
         if (value.preview_point.has_value()) {
             const MeasurementPoint preview = *value.preview_point;
-            result.lines[result.line_count++] = OverlayLineSegment{
-                first.world_position, preview.world_position, settings_.line_color,
-                settings_.line_thickness_pixels, settings_.depth_mode};
+            auto preview_color = settings_.line_color;
+            preview_color.alpha *= .65F;
+            result.lines[result.line_count++] =
+                OverlayLineSegment{first.world_position, preview.world_position, preview_color,
+                                   settings_.line_thickness_pixels, settings_.depth_mode};
             result.markers[result.marker_count++] =
                 OverlayPointMarker{preview.world_position, settings_.second_point_color,
                                    settings_.marker_radius_pixels, settings_.depth_mode};

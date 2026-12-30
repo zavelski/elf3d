@@ -15,6 +15,7 @@
 #include <selection/selection.h>
 #include <span>
 #include <utility>
+#include <variant>
 #include <visibility/visibility.h>
 
 namespace elf3d::viewport {
@@ -541,6 +542,28 @@ ClippingSnapshot OffscreenViewport::clipping_snapshot() const noexcept
     return state_->clipping.snapshot();
 }
 
+static Result<void> validate_outline_target(const scene::Storage& scene,
+                                            const std::optional<ViewportOutline>& outline)
+{
+    if (!outline)
+        return {};
+    if (const auto* entity = std::get_if<EntityId>(&outline->target)) {
+        if (const auto found = scene.entity(*entity); !found)
+            return found.error();
+        return {};
+    }
+    if (!scene.has_document())
+        return Error{ErrorCode::invalid_argument, "Resource outlines require a retained document"};
+    if (const auto* mesh = std::get_if<MeshId>(&outline->target)) {
+        if (const auto found = scene.document().mesh(*mesh); !found)
+            return found.error();
+    } else if (const auto* primitive = std::get_if<PrimitiveId>(&outline->target)) {
+        if (const auto found = scene.document().primitive(*primitive); !found)
+            return found.error();
+    }
+    return {};
+}
+
 Result<void> OffscreenViewport::render(renderer::Renderer& renderer, const scene::Storage& scene,
                                        EntityId camera)
 {
@@ -556,7 +579,9 @@ Result<void> OffscreenViewport::render(renderer::Renderer& renderer, const scene
 {
     statistics_ = {};
     if (!renderer::valid_render_options(requested_options))
-        return Error{ErrorCode::invalid_argument, "Invalid viewport render style or mode"};
+        return Error{ErrorCode::invalid_argument, "Invalid viewport render style, mode or outline"};
+    if (const auto valid = validate_outline_target(scene, requested_options.outline); !valid)
+        return valid.error();
     if (render_target_ == nullptr) {
         return Error{ErrorCode::graphics_shutdown, "Viewport graphics resources are unavailable"};
     }

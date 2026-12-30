@@ -2,6 +2,7 @@
 
 #include <elf3d/math/value_types.h>
 
+#include <algorithm>
 #include <cmath>
 
 namespace elf3d::navigation::navigation_detail {
@@ -23,6 +24,19 @@ inline constexpr float keyboard_to_wheel_speed_scale = 0.025F;
 inline constexpr float keyboard_pan_step_width_divisor = 1600.0F;
 inline constexpr float keyboard_reference_updates_per_second = 60.0F;
 inline constexpr float maximum_keyboard_frame_delta_seconds = 0.25F;
+
+// A named view may lie outside the ordinary drag limits. Allow a smooth
+// departure from there without snapping back to the limit on the first pixel.
+[[nodiscard]] inline float constrained_pitch(float current, float delta, float low,
+                                             float high) noexcept
+{
+    return std::clamp(current + delta, std::min(low, current), std::max(high, current));
+}
+
+[[nodiscard]] inline Float3 orbit_right(float yaw) noexcept
+{
+    return {-std::cos(yaw), 0.0F, std::sin(yaw)};
+}
 
 struct BoundsInfo {
     bool has_bounds = false;

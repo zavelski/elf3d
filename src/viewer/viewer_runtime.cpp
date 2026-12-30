@@ -51,25 +51,6 @@ void initialize_viewer_presentation(ViewerAssembly& runtime,
         elf3d::imgui::load_font(font_path, panel_content_font_size_pixels, dpi_scale);
 }
 
-void capture_context_diagnostics(const GraphicsContextSnapshot& graphics,
-                                 ViewerGraphicsDiagnosticsState& diagnostics)
-{
-    diagnostics.gl_vendor = graphics.vendor_name;
-    diagnostics.gl_renderer = graphics.device_name;
-    diagnostics.gl_version = graphics.api_version;
-    diagnostics.glsl_version_report = graphics.shading_language_version;
-    diagnostics.default_red_bits = graphics.red_bits;
-    diagnostics.default_green_bits = graphics.green_bits;
-    diagnostics.default_blue_bits = graphics.blue_bits;
-    diagnostics.default_alpha_bits = graphics.alpha_bits;
-    diagnostics.default_depth_bits = graphics.depth_bits;
-    diagnostics.default_stencil_bits = graphics.stencil_bits;
-    diagnostics.default_samples = graphics.samples;
-    diagnostics.default_srgb_capable = graphics.default_framebuffer_srgb ? 1 : 0;
-    diagnostics.maximum_texture_size = graphics.maximum_texture_extent;
-    diagnostics.viewport_uses_reversed_z = graphics.viewport_uses_reversed_z;
-}
-
 [[nodiscard]] bool file_shortcuts_blocked(const InputSnapshot& input) noexcept
 {
     return !input.window_focused || input.text_input_owned || !input.modifiers.control ||
@@ -132,6 +113,10 @@ void collect_tool_shortcuts(ViewerAssembly& runtime, const InputSnapshot& input,
     if (!capabilities.view_available || !tool_shortcuts_available(runtime, input)) {
         return;
     }
+    if (input.key(InputKey::n).pressed && input.modifiers == InputModifiers{} &&
+        !input.button(InputButton::left).down && !input.button(InputButton::right).down) {
+        commands.emit(ActivateViewerToolCommand{ViewerTool::navigation});
+    }
     if (selection_shortcut_pressed(input)) {
         commands.emit(ActivateViewerToolCommand{ViewerTool::selection});
     }
@@ -151,6 +136,8 @@ void collect_escape_shortcut(ViewerAssembly& runtime, const InputSnapshot& input
         !input.key(InputKey::escape).pressed) {
         return;
     }
+    if (runtime.interaction.orientation.tracking || runtime.interaction.orientation.animating)
+        return;
     if (capabilities.measurement_incomplete) {
         commands.emit(CancelMeasurementCommand{});
     } else {
@@ -166,6 +153,11 @@ void collect_viewer_shortcuts(ViewerAssembly& runtime, const InputSnapshot& inpu
     const auto& s = input.key(InputKey::s);
     auto& held = runtime.interaction.s_shortcut_held;
     held = s.down && (s.pressed ? input.modifiers != InputModifiers{} : held);
+    if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
+        (ImGui::IsAnyItemActive() && !runtime.interaction.navigation_active))
+        return;
+    if (runtime.tools.measurement().moving())
+        return;
     collect_file_shortcuts(input, capabilities, commands);
     collect_camera_shortcuts(input, capabilities, commands);
     collect_tool_shortcuts(runtime, input, capabilities, commands);
@@ -262,7 +254,7 @@ void build_viewer_panels(ViewerAssembly& runtime, ApplicationUiContext& applicat
     if (!runtime.hierarchy.browser.presentation_initialized)
         apply_browser_preferences(runtime.hierarchy.browser,
                                   runtime.preferences.browser_presentation);
-    build_rendering_panel(dockspace_id, state, scene, *runtime.viewport, commands);
+    build_workspace_dialogs(state, runtime.preferences);
     ViewPanelContext view{dockspace_id,
                           state,
                           *runtime.viewport,
@@ -274,13 +266,12 @@ void build_viewer_panels(ViewerAssembly& runtime, ApplicationUiContext& applicat
     build_3d_view(view);
     build_scene_hierarchy_panel(state, scene, *runtime.viewport, runtime.tools, commands);
     build_model_information(dockspace_id, state, scene);
-    build_navigation_settings_window(dockspace_id, state, *runtime.viewport);
     build_selection_panel(dockspace_id,
                           {state, scene, *runtime.viewport, runtime.tools.selection(), commands});
     build_measurement_panel(dockspace_id, state, scene, *runtime.viewport, runtime.tools);
     build_status_bar(state, *runtime.engine, scene, *runtime.viewport, runtime.tools);
     build_about_window(state);
-    build_help_window(state);
+    build_help_window(state, scene, *runtime.viewport);
     build_error_modal(state);
     build_save_error_modal(state);
     synchronize_browser_preferences(runtime);
@@ -302,6 +293,8 @@ void begin_viewer_frame(ViewerAssembly& runtime) noexcept
                                                  ApplicationUiContext& application)
 {
     ViewerFrameContext state = frame_context(runtime);
+    if (runtime.scene.scene)
+        runtime.tools.check_hidden(*runtime.scene.scene);
     const ViewerCapabilitySnapshot capabilities = viewer_capabilities(runtime);
     ViewerCommandDispatcher commands;
     commands.begin_frame(capabilities);
@@ -336,7 +329,11 @@ void begin_viewer_frame(ViewerAssembly& runtime) noexcept
 void update_input_state(ViewerAssembly& runtime, const ApplicationUpdateContext& context)
 {
     runtime.interaction.frame_delta_seconds = context.elapsed_seconds();
+    runtime.performance.rate.sample(context.elapsed_seconds());
     runtime.interaction.navigation_active = false;
+    runtime.interaction.scene_hovered = false;
+    runtime.interaction.control = context.input().modifiers.control;
+    runtime.interaction.shift = context.input().modifiers.shift;
     runtime.interaction.application_focused = context.focused();
     runtime.interaction.escape_pressed = context.input().key(InputKey::escape).pressed;
     runtime.interaction.confirmation_down = context.input().key(InputKey::enter).down ||
@@ -372,26 +369,6 @@ void synchronize_presentation_mode(ViewerAssembly& runtime,
     runtime.rendering.vsync_applied = synchronized;
 }
 
-[[nodiscard]] Result<void> synchronize_window_title(ViewerAssembly& runtime,
-                                                    ApplicationUpdateContext& context)
-{
-    std::string title = "Elf3D Viewer";
-    if (runtime.scene.is_imported()) {
-        title += " - " + path_to_utf8(runtime.scene.source_path.filename());
-        if (runtime.scene.has_unsaved_changes()) {
-            title += " *";
-        }
-    }
-    if (title == runtime.shell.window_title) {
-        return {};
-    }
-    if (const auto queued = context.set_window_title(title); !queued) {
-        return queued.error();
-    }
-    runtime.shell.window_title = std::move(title);
-    return {};
-}
-
 class ViewerApplication final : public Application {
   public:
     ViewerApplication(std::filesystem::path asset_root,
@@ -401,10 +378,28 @@ class ViewerApplication final : public Application {
     {
     }
 
-    [[nodiscard]] bool load_startup_depth_preference()
+    void load_startup_preferences(ApplicationOptions& options)
     {
+        options.title = viewer_product(runtime_).name;
+        options.window_icon = viewer_window_icon(frame_context(runtime_));
+        runtime_.shell.window_title = options.title;
         load_viewer_preferences(runtime_.preferences);
-        return runtime_.preferences.force_d24_depth_buffer;
+        options.force_d24_depth_buffer = runtime_.preferences.force_d24_depth_buffer;
+        if (smoke_mode_)
+            return;
+        initial_window_ = restore_window_state(runtime_.preferences);
+        options.initially_maximized = initial_window_->maximized;
+        options.dark_title_bar = runtime_.preferences.appearance.theme == ViewerTheme::dark;
+    }
+
+    void save_window_state() const
+    {
+        if (!initial_window_)
+            return;
+        const auto stored =
+            store_window_state(runtime_.preferences, *initial_window_, maximized_on_exit_);
+        if (!stored)
+            std::cerr << stored.error().message() << '\n';
     }
 
     [[nodiscard]] Result<void> start(ApplicationContext& context) noexcept override
@@ -444,6 +439,7 @@ class ViewerApplication final : public Application {
 
     void stop(ApplicationContext& context) noexcept override
     {
+        maximized_on_exit_ = context.window_maximized();
         if (runtime_.viewport_interaction_owner.is_valid()) {
             context.interaction_arbiter().destroy_owner(runtime_.viewport_interaction_owner);
         }
@@ -464,8 +460,8 @@ class ViewerApplication final : public Application {
             return initialized.error();
         }
 
-        runtime_.rendering.visualization = runtime_.preferences.visualization;
-        restore_visualization_settings(runtime_.rendering);
+        if (const auto restored = apply_viewer_workspace(runtime_); !restored)
+            return restored.error();
         if (!smoke_mode_) {
             const auto layout = load_viewer_layout(runtime_.shell, runtime_.preferences);
             if (!layout) {
@@ -556,6 +552,8 @@ class ViewerApplication final : public Application {
     std::filesystem::path asset_root_;
     std::optional<std::string> initial_model_path_;
     bool smoke_mode_ = false;
+    std::optional<ViewerWindowState> initial_window_;
+    bool maximized_on_exit_ = false;
     bool initial_ui_frame_built_ = false;
     std::uint32_t update_count_ = 0;
     ViewerAssembly runtime_;
@@ -582,20 +580,20 @@ int run_viewer_entry(int argument_count, char** arguments)
             viewer_asset_root(argument_count, arguments),
             initial_viewer_model_path(argument_count, arguments, smoke_mode), smoke_mode};
         ApplicationOptions options;
-        options.title = "Elf3D Viewer";
-        options.force_d24_depth_buffer = application.load_startup_depth_preference();
+        application.load_startup_preferences(options);
         options.initial_window_extent = {1600, 900};
         options.presentation_mode = PresentationMode::synchronized;
         options.initial_visibility =
             smoke_mode ? ApplicationWindowVisibility::hidden : ApplicationWindowVisibility::visible;
         const Result<int> result = run_application(options, application);
         if (result) {
+            application.save_window_state();
             return result.value();
         }
         if (smoke_mode && environment_cannot_create_context(result.error().code())) {
             return 77;
         }
-        std::cerr << "Elf3D Viewer failed [" << error_category(result.error().code())
+        std::cerr << options.title << " failed [" << error_category(result.error().code())
                   << "]: " << result.error().message() << '\n';
         return 1;
     } catch (const std::bad_alloc&) {

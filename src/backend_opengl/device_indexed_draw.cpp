@@ -7,6 +7,7 @@
 
 #include "device_internal.hpp"
 #include "device_occlusion.h"
+#include "device_pipeline_preparation.h"
 
 #include <algorithm>
 #include <array>
@@ -17,7 +18,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -51,7 +51,11 @@ struct EnvironmentDrawResources final {
 enum class IndexedBlendMode { opaque, source_over, transmission };
 
 struct IndexedBatchStateCache {
+    const graphics::DrawIndexedDescription* mapping_source = nullptr;
+    std::optional<std::uint8_t> layout;
+    std::array<GLuint, graphics::material_texture_count> bound{};
     std::optional<IndexedBlendMode> blend_mode;
+    bool outline = false;
     bool depth_mode_valid{false};
     bool hidden_depth{false};
     bool culling_valid{false};
@@ -113,54 +117,6 @@ indexed_draw_resources(graphics::RenderTarget& target, graphics::GraphicsPipelin
         return snapshot.error();
     resources.transmission_scene = snapshot.value();
     return resources;
-}
-
-void configure_indexed_pass_state(const IndexedDrawResources& resources) noexcept
-{
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resources.target.framebuffer);
-    glViewport(0, 0, static_cast<GLsizei>(resources.target.extent.width),
-               static_cast<GLsizei>(resources.target.extent.height));
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_FRAMEBUFFER_SRGB);
-    glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
-    glDisable(GL_STENCIL_TEST);
-    glDisable(GL_DEPTH_CLAMP);
-    glDisable(GL_POLYGON_OFFSET_FILL);
-    glDisable(GL_PRIMITIVE_RESTART);
-    glDisable(GL_RASTERIZER_DISCARD);
-    glEnable(GL_DEPTH_TEST);
-    glDepthRange(0.0, 1.0);
-    glCullFace(GL_BACK);
-    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glUseProgram(resources.pipeline.program);
-}
-
-void upload_indexed_frame_uniforms(const PipelineView& pipeline,
-                                   const graphics::DrawIndexedDescription& description) noexcept
-{
-    const UniformLocations& uniforms = pipeline.uniforms;
-    glUniformMatrix4fv(uniforms.view, 1, GL_FALSE, description.view_matrix.data());
-    glUniformMatrix4fv(uniforms.projection, 1, GL_FALSE, description.projection_matrix.data());
-    glUniform3f(uniforms.camera_world_position, description.camera_world_position.x,
-                description.camera_world_position.y, description.camera_world_position.z);
-    glUniform1f(uniforms.camera_near_plane, description.camera_near_plane);
-    glUniform3f(uniforms.light_direction, description.light_direction.x,
-                description.light_direction.y, description.light_direction.z);
-    glUniform4f(uniforms.light_color, description.light_color.red, description.light_color.green,
-                description.light_color.blue, description.light_color.alpha);
-    glUniform1f(uniforms.ambient_intensity, description.ambient_intensity);
-    glUniform1f(uniforms.diffuse_intensity, description.diffuse_intensity);
-    if (!pipeline.environment_intensity->has_value() ||
-        pipeline.environment_intensity->value() != description.environment_intensity) {
-        glUniform1f(uniforms.environment_intensity, description.environment_intensity);
-        *pipeline.environment_intensity = description.environment_intensity;
-    }
-    if (!pipeline.environment_rotation->has_value() ||
-        pipeline.environment_rotation->value() != description.environment_rotation_radians) {
-        glUniform1f(uniforms.environment_rotation, description.environment_rotation_radians);
-        *pipeline.environment_rotation = description.environment_rotation_radians;
-    }
 }
 
 void upload_base_material_uniforms(const UniformLocations& uniforms,
@@ -306,19 +262,36 @@ void upload_inspection_uniforms(const UniformLocations& uniforms,
     }
 }
 
+void upload_object_uniforms(const UniformLocations& uniforms,
+                            const graphics::DrawIndexedDescription& description,
+                            const graphics::DrawIndexedDescription* previous) noexcept
+{
+    if (!previous || previous->model_matrix != description.model_matrix)
+        glUniformMatrix4fv(uniforms.model, 1, GL_FALSE, description.model_matrix.data());
+    if (!previous || previous->normal_matrix != description.normal_matrix)
+        glUniformMatrix3fv(uniforms.normal, 1, GL_FALSE, description.normal_matrix.data());
+    if (!previous || previous->front_face_clockwise != description.front_face_clockwise)
+        glUniform1f(uniforms.orientation_sign, description.front_face_clockwise ? -1.0F : 1.0F);
+}
+
+void upload_viewport_uniforms(const UniformLocations& uniforms,
+                              const graphics::DrawIndexedDescription& description,
+                              const graphics::DrawIndexedDescription* previous) noexcept
+{
+    if (!previous || previous->highlight_color != description.highlight_color)
+        glUniform4f(uniforms.highlight_color, description.highlight_color.red,
+                    description.highlight_color.green, description.highlight_color.blue,
+                    description.highlight_color.alpha);
+    if (!previous || previous->highlight_strength != description.highlight_strength)
+        glUniform1f(uniforms.highlight_strength, description.highlight_strength);
+}
+
 void upload_indexed_item_uniforms(const UniformLocations& uniforms,
                                   const graphics::DrawIndexedDescription& description,
-                                  const IndexedDrawResources& resources,
                                   const graphics::DrawIndexedDescription* previous) noexcept
 {
-    glUniformMatrix4fv(uniforms.model, 1, GL_FALSE, description.model_matrix.data());
-    glUniformMatrix3fv(uniforms.normal, 1, GL_FALSE, description.normal_matrix.data());
-    glUniform1i(uniforms.vertex_layout, static_cast<GLint>(resources.mesh.vertex_layout));
-    glUniform1f(uniforms.orientation_sign, description.front_face_clockwise ? -1.0F : 1.0F);
-    glUniform4f(uniforms.highlight_color, description.highlight_color.red,
-                description.highlight_color.green, description.highlight_color.blue,
-                description.highlight_color.alpha);
-    glUniform1f(uniforms.highlight_strength, description.highlight_strength);
+    upload_object_uniforms(uniforms, description, previous);
+    upload_viewport_uniforms(uniforms, description, previous);
     upload_inspection_uniforms(uniforms, description);
     upload_edge_uniforms(uniforms, description);
     upload_base_material_uniforms(uniforms, description, previous);
@@ -327,61 +300,6 @@ void upload_indexed_item_uniforms(const UniformLocations& uniforms,
     upload_volume_material_uniforms(uniforms, description, previous);
     upload_clearcoat_material_uniforms(uniforms, description, previous);
     upload_coverage_material_uniforms(uniforms, description, previous);
-}
-
-void upload_texture_mapping_uniforms(const UniformLocations& uniforms,
-                                     const graphics::DrawIndexedDescription& description) noexcept
-{
-    std::array<GLint, graphics::material_texture_count> texcoord_sets{};
-    std::array<float, graphics::material_texture_count * 2> texture_offsets{};
-    std::array<float, graphics::material_texture_count * 2> texture_scales{};
-    std::array<float, graphics::material_texture_count> texture_rotations{};
-    for (std::size_t index = 0; index < description.texture_mappings.size(); ++index) {
-        const TextureMapping& mapping = description.texture_mappings[index];
-        texcoord_sets[index] = static_cast<GLint>(mapping.texcoord_set);
-        texture_offsets[index * 2] = mapping.transform.offset.x;
-        texture_offsets[index * 2 + 1] = mapping.transform.offset.y;
-        texture_scales[index * 2] = mapping.transform.scale.x;
-        texture_scales[index * 2 + 1] = mapping.transform.scale.y;
-        texture_rotations[index] = mapping.transform.rotation_radians;
-    }
-    const GLsizei material_count = uniforms.has_extension_textures >= 0 ? 12 : 5;
-    glUniform1iv(uniforms.texture_texcoord_sets, material_count, texcoord_sets.data());
-    glUniform2fv(uniforms.texture_offsets, material_count, texture_offsets.data());
-    glUniform2fv(uniforms.texture_scales, material_count, texture_scales.data());
-    glUniform1fv(uniforms.texture_rotations, material_count, texture_rotations.data());
-}
-
-void upload_indexed_clipping_uniforms(const UniformLocations& uniforms,
-                                      const graphics::DrawIndexedDescription& description) noexcept
-{
-    glUniform1i(uniforms.clipping_section_plane_enabled,
-                description.clipping_section_plane_enabled ? 1 : 0);
-    glUniform3f(uniforms.clipping_section_plane_normal, description.clipping_section_plane_normal.x,
-                description.clipping_section_plane_normal.y,
-                description.clipping_section_plane_normal.z);
-    glUniform1f(uniforms.clipping_section_plane_offset, description.clipping_section_plane_offset);
-    glUniform1i(uniforms.clipping_retain_positive_half_space,
-                description.clipping_retain_positive_half_space ? 1 : 0);
-    const std::uint32_t box_count =
-        std::min(description.clipping_box_count, maximum_clipping_boxes);
-    std::array<float, maximum_clipping_boxes * 3> minimums{};
-    std::array<float, maximum_clipping_boxes * 3> maximums{};
-    for (std::uint32_t index = 0; index < box_count; ++index) {
-        const Bounds3& box = description.clipping_boxes[index];
-        const std::size_t base = static_cast<std::size_t>(index) * 3U;
-        minimums[base] = box.minimum.x;
-        minimums[base + 1U] = box.minimum.y;
-        minimums[base + 2U] = box.minimum.z;
-        maximums[base] = box.maximum.x;
-        maximums[base + 1U] = box.maximum.y;
-        maximums[base + 2U] = box.maximum.z;
-    }
-    glUniform1i(uniforms.clipping_box_count, static_cast<GLint>(box_count));
-    glUniform3fv(uniforms.clipping_box_minimums, static_cast<GLsizei>(maximum_clipping_boxes),
-                 minimums.data());
-    glUniform3fv(uniforms.clipping_box_maximums, static_cast<GLsizei>(maximum_clipping_boxes),
-                 maximums.data());
 }
 
 [[nodiscard]] Result<EnvironmentDrawResources>
@@ -492,8 +410,10 @@ void configure_indexed_item_state(const IndexedDrawResources& resources,
     else if (description.optical_queue || description.alpha_mode == AlphaMode::blend ||
              description.hidden_edge_pass)
         blend_mode = IndexedBlendMode::source_over;
-    configure_indexed_blending(blend_mode, cache);
-    configure_indexed_depth(description.hidden_edge_pass, resources.target.depth, cache);
+    if (!cache.outline) {
+        configure_indexed_blending(blend_mode, cache);
+        configure_indexed_depth(description.hidden_edge_pass, resources.target.depth, cache);
+    }
     configure_indexed_culling(!description.double_sided, cache);
     configure_indexed_front_face(description.front_face_clockwise, cache);
     configure_indexed_vertex_array(resources.mesh.vertex_array, cache);
@@ -517,6 +437,17 @@ void bind_extension_textures(const IndexedDrawResources& resources, IndexedBatch
     }
     cache.textures_valid = true;
 }
+void bind_material_image(IndexedBatchStateCache& cache, std::size_t index, GLenum unit,
+                         GLuint object) noexcept
+{
+    // The presence uniform disables an absent map. Keep an existing
+    // binding across such gaps, but clear any incoming host binding.
+    if (!cache.textures_valid || (object && cache.bound[index] != object)) {
+        glActiveTexture(unit);
+        glBindTexture(GL_TEXTURE_2D, object);
+        cache.bound[index] = object;
+    }
+}
 void bind_material_textures(const IndexedDrawResources& resources,
                             IndexedBatchStateCache& cache) noexcept
 {
@@ -530,8 +461,7 @@ void bind_material_textures(const IndexedDrawResources& resources,
     bool extension_changed = !cache.textures_valid;
     for (std::size_t index = 0; index < resources.textures.size(); ++index) {
         if (!cache.textures_valid || cache.textures[index] != resources.textures[index]) {
-            glActiveTexture(texture_units[index]);
-            glBindTexture(GL_TEXTURE_2D, resources.textures[index]);
+            bind_material_image(cache, index, texture_units[index], resources.textures[index]);
             cache.textures[index] = resources.textures[index];
             if (index < presence_locations.size())
                 glUniform1i(presence_locations[index], resources.textures[index] != 0 ? 1 : 0);
@@ -548,9 +478,16 @@ void submit_indexed_draw(const IndexedDrawResources& resources,
                          const graphics::DrawIndexedDescription* previous) noexcept
 {
     configure_indexed_item_state(resources, description, cache);
-    upload_indexed_item_uniforms(resources.pipeline.uniforms, description, resources, previous);
-    if (!previous || previous->texture_mappings != description.texture_mappings)
+    if (cache.layout != resources.mesh.vertex_layout) {
+        cache.layout = resources.mesh.vertex_layout;
+        glUniform1i(resources.pipeline.uniforms.vertex_layout, static_cast<GLint>(*cache.layout));
+    }
+    upload_indexed_item_uniforms(resources.pipeline.uniforms, description, previous);
+    if (!cache.mapping_source ||
+        cache.mapping_source->texture_mappings != description.texture_mappings) {
         upload_texture_mapping_uniforms(resources.pipeline.uniforms, description);
+        cache.mapping_source = &description;
+    }
     bind_material_textures(resources, cache);
     glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(resources.mesh.index_count), GL_UNSIGNED_INT,
                    nullptr);
@@ -585,16 +522,21 @@ batch_item_resources(const RenderTargetView& target, const PipelineView& pipelin
     return resources;
 }
 
-[[nodiscard]] Result<void> submit_indexed_batch_items(
-    const IndexedDrawResources& batch, std::span<graphics::StaticMesh* const> meshes,
-    std::span<const graphics::DrawIndexedDescription> descriptions,
-    graphics::RenderTarget& render_target, std::optional<std::size_t> capture_scene_before) noexcept
+[[nodiscard]] Result<void> submit_indexed_batch_items(const IndexedDrawResources& batch,
+                                                      const graphics::IndexedBatch& items,
+                                                      graphics::RenderTarget& render_target,
+                                                      bool outline = false) noexcept
 {
+    const auto& meshes = items.meshes;
+    const auto& descriptions = items.descriptions;
     IndexedBatchStateCache cache;
+    cache.outline = outline;
     const graphics::DrawIndexedDescription* previous = nullptr;
 
     for (std::size_t index = 0; index < meshes.size(); ++index) {
-        if (capture_scene_before && index == *capture_scene_before) {
+        if (outline && descriptions[index].outline_width_pixels == 0)
+            continue;
+        if (!outline && items.capture_scene_before == index) {
             auto copied = render_target.capture_transmission_scene();
             if (!copied)
                 return copied.error();
@@ -646,7 +588,7 @@ Result<void> draw_indexed(graphics::RenderTarget& target, graphics::GraphicsPipe
 
     RenderStateGuard state_guard;
     state_guard.configure_clip_space(resources.target.depth);
-    configure_indexed_pass_state(resources);
+    configure_indexed_pass_state(resources.target, resources.pipeline.program);
     Result<EnvironmentDrawResources> environment = environment_draw_resources(description);
     if (!environment) {
         return environment.error();
@@ -678,34 +620,52 @@ namespace {
     if (!selected)
         return selected.error();
     const IndexedDrawResources resources{view, selected.value(), {}};
-    configure_indexed_pass_state(resources);
-    if (batch.occlusion_count) {
+    configure_indexed_pass_state(resources.target, resources.pipeline.program);
+    if (batch.occlusion_strength > 0) {
         // A zero view depth identifies the background. Diffuse is only read at valid depths.
         constexpr std::array<GLfloat, 4> zero{};
         glClearBufferfv(GL_COLOR, 2, zero.data());
     }
     upload_indexed_frame_uniforms(selected.value(), batch.descriptions.front());
     upload_indexed_clipping_uniforms(selected.value().uniforms, batch.descriptions.front());
-    return submit_indexed_batch_items(resources, batch.meshes, batch.descriptions, target,
-                                      batch.capture_scene_before);
+    auto result = submit_indexed_batch_items(resources, batch, target);
+    if (!result || batch.descriptions.front().hidden_edge_pass)
+        return result;
+    for (const auto& draw : batch.descriptions) {
+        if (draw.outline_width_pixels > 0) {
+            if (const auto ready = begin_outline(target, draw); !ready)
+                return ready.error();
+            glDepthFunc(view.depth.reversed() ? GL_GEQUAL : GL_LEQUAL);
+            return submit_indexed_batch_items(resources, batch, target, true);
+        }
+    }
+    return {};
 }
 
-[[nodiscard]] Result<void> submit_occluded_batch(graphics::RenderTarget& target,
-                                                 RenderTargetView view,
-                                                 graphics::GraphicsPipeline& pipeline,
-                                                 const graphics::IndexedBatch& batch,
-                                                 graphics::GraphicsPipeline* optical)
+[[nodiscard]] bool valid_surface_split(const graphics::IndexedBatch& batch,
+                                       bool has_optical) noexcept
 {
-    const auto count = batch.occlusion_count;
-    if (count > batch.meshes.size() || (count < batch.meshes.size() && !optical) ||
-        (batch.capture_scene_before && *batch.capture_scene_before < count))
-        return Error{ErrorCode::invalid_argument, "Invalid SSAO surface batch split"};
-    const auto framebuffer = prepare_occlusion_target(target);
-    if (!framebuffer)
-        return framebuffer.error();
-    auto mrt = view;
-    mrt.framebuffer = framebuffer.value();
-    const auto opaque = submit_surfaces(target, mrt, pipeline,
+    const auto count = batch.opaque_count;
+    return count <= batch.meshes.size() && (count == batch.meshes.size() || has_optical) &&
+           (!batch.capture_scene_before || *batch.capture_scene_before >= count);
+}
+
+[[nodiscard]] Result<void> submit_split_batch(graphics::RenderTarget& target, RenderTargetView view,
+                                              graphics::GraphicsPipeline& pipeline,
+                                              const graphics::IndexedBatch& batch,
+                                              graphics::GraphicsPipeline* optical)
+{
+    const auto count = batch.opaque_count;
+    if (!valid_surface_split(batch, optical != nullptr))
+        return Error{ErrorCode::invalid_argument, "Invalid opaque surface batch split"};
+    auto destination = view;
+    if (batch.occlusion_strength > 0) {
+        const auto framebuffer = prepare_occlusion_target(target);
+        if (!framebuffer)
+            return framebuffer.error();
+        destination.framebuffer = framebuffer.value();
+    }
+    const auto opaque = submit_surfaces(target, destination, pipeline,
                                         {batch.meshes.first(count),
                                          batch.descriptions.first(count),
                                          {},
@@ -713,8 +673,10 @@ namespace {
                                          batch.occlusion_strength});
     if (!opaque)
         return opaque.error();
-    const auto& projection = batch.descriptions.front().projection_matrix;
-    apply_occlusion(target, {projection[0], projection[5]}, batch.occlusion_strength);
+    if (batch.occlusion_strength > 0) {
+        const auto& projection = batch.descriptions.front().projection_matrix;
+        apply_occlusion(target, {projection[0], projection[5]}, batch.occlusion_strength);
+    }
     if (count == batch.meshes.size())
         return {};
 
@@ -749,10 +711,9 @@ Result<void> draw_indexed_batch(graphics::RenderTarget& target,
     if (environment.value().specular != 0)
         state_guard.enable_seamless_cube_map();
     bind_environment_textures(environment.value());
-    const auto submitted =
-        batch.occlusion_count
-            ? submit_occluded_batch(target, view.value(), pipeline, batch, optical)
-            : submit_surfaces(target, view.value(), pipeline, batch);
+    const auto submitted = batch.opaque_count
+                               ? submit_split_batch(target, view.value(), pipeline, batch, optical)
+                               : submit_surfaces(target, view.value(), pipeline, batch);
     if (!submitted)
         return submitted.error();
     if (glGetError() != GL_NO_ERROR)

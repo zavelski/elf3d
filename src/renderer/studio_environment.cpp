@@ -85,8 +85,7 @@ Renderer::advance_scene_environment(SceneResourcePreparation& state,
     if (!pipelines_)
         pipelines_ = std::make_unique<PipelineResources>();
     if (state.phase == SceneResourcePhase::pipelines) {
-        const auto kind = pipelines_->next_kind();
-        auto step = pipelines_->advance(*device_, kind, budget);
+        auto step = pipelines_->advance(*device_, pipelines_->next_slot(), budget);
         if (!step)
             cache_->preparation_attempt = pipelines_->attempt;
         if (step)

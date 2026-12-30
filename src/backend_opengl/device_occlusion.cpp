@@ -23,8 +23,9 @@ void attach_texture(GLuint texture, GLenum attachment, Extent2D extent, GLint fo
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, format, static_cast<GLsizei>(extent.width),
-                 static_cast<GLsizei>(extent.height), 0, format == GL_RGBA16F ? GL_RGBA : GL_RED,
-                 GL_FLOAT, nullptr);
+                 static_cast<GLsizei>(extent.height), 0,
+                 (format == GL_RGBA16F || format == GL_RGBA8) ? GL_RGBA : GL_RED, GL_FLOAT,
+                 nullptr);
     glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D, texture, 0);
 }
 
@@ -34,6 +35,58 @@ void bind_pass(GLuint framebuffer, Extent2D extent) noexcept
     glViewport(0, 0, static_cast<GLsizei>(extent.width), static_cast<GLsizei>(extent.height));
 }
 } // namespace
+
+Result<void> OutlineBuffer::begin(Extent2D extent, GLuint depth_buffer,
+                                  const graphics::DrawIndexedDescription& draw) noexcept
+{
+    if (!framebuffer) {
+        glGenFramebuffers(1, &framebuffer);
+        glGenTextures(1, &texture);
+        if (!framebuffer || !texture) {
+            release();
+            return Error{ErrorCode::framebuffer_creation_failed, "Cannot allocate outline mask"};
+        }
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+        glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
+                                  depth_buffer);
+        glActiveTexture(GL_TEXTURE0);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        attach_texture(texture, GL_COLOR_ATTACHMENT0, extent, GL_RGBA8);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        if (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            release();
+            return Error{ErrorCode::framebuffer_creation_failed, "Incomplete outline target"};
+        }
+    }
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+    if (width == 0) {
+        constexpr std::array<GLfloat, 4> zero{};
+        glClearBufferfv(GL_COLOR, 0, zero.data());
+    }
+    color = draw.outline_color;
+    width = draw.outline_width_pixels;
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_MAX);
+    return {};
+}
+
+void OutlineBuffer::bind(const DisplayResolveResources& resolve) const noexcept
+{
+    glUniform4f(resolve.outline, color.x, color.y, color.z, width);
+    glUniform1i(resolve.outline_mask, 1);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, width > 0 ? texture : 0);
+}
+
+void OutlineBuffer::release() noexcept
+{
+    glDeleteTextures(1, &texture);
+    glDeleteFramebuffers(1, &framebuffer);
+    *this = {};
+}
 
 graphics::GraphicsPipelineDescription occlusion_program_sources() noexcept
 {

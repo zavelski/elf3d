@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.22.0
+
+- Start in Navigation Mode (`N`). Use Selection Mode (`Shift+S`) for object
+  previews and Measure Mode (`M`) for distances. Each mode can use its own
+  camera controls and corner widgets.
+- Choose a view cube, XYZ axes or an averaged FPS counter from a viewport
+  corner. The status bar leaves frame timing to the counter.
+- Switch between eight visualization presets in five toolbar positions.
+  Click the active icon again to change a paired preset. Use the corner
+  arrow or right-click for options.
+- Find Model Information below Scene Browser. Open Properties and Measurement
+  from Window. Use Tools to change the theme, toolbar groups and graphics.
+- Start with a dark workspace. Viewer remembers the theme, maximized window
+  state and last successful Open folder automatically.
+- Rebuild C++ applications with matching 0.22.0 headers and libraries.
+  The application framework adds window state, icon and title bar controls.
+
+## 0.21.0
+
+- Preview visible geometry from Scene Browser and locate the object under
+  the pointer in the tree. Hover leaves selection and scroll position intact.
+- Use the view cube or XYZ axes to turn around the current center at the
+  same zoom. Hold Alt while dragging the widget to snap to a standard view.
+- Right-click toolbar icons for settings. A drag that starts on a control
+  stays with that control. Model tooltips wait for the pointer to settle.
+- Move distance endpoints and pin up to eight measurements in the current
+  scene. Restore the last hidden object without changing other hidden items.
+- Update Dear ImGui and the matching GLFW and OpenGL backends to docking
+  revision `b8287e786bd5003f5c9f6e41949a2bf9f66ed819`.
+- Rebuild C++ applications with matching 0.21.0 headers and libraries.
+  `NavigationInput` and `ViewportRenderOptions` gained optional orientation
+  and outline fields.
+
 ## 0.20.0
 
 - Read and write optional material `KHR_lightmap` bindings in glTF and GLB.

@@ -2,6 +2,7 @@
 #include <elf3d/elf3d.h>
 
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <span>
@@ -24,32 +25,48 @@ namespace {
     return !empty && !embedded && empty.error().code() == elf3d::ErrorCode::invalid_argument &&
            embedded.error().code() == elf3d::ErrorCode::invalid_argument;
 }
-[[nodiscard]] elf3d::Result<void> exercise_window_title(elf3d::ApplicationUpdateContext& context,
-                                                        int update)
-{
-    if (update == 1) {
-        if (!invalid_title_inputs_rejected(context)) {
-            return elf3d::Error{elf3d::ErrorCode::invalid_argument,
-                                "Invalid window title was accepted"};
-        }
-        char title[] = "Elf3D updated title";
-        auto requested = context.set_window_title(title);
-        title[0] = 'X'; // The request must own its copy after this callback returns.
-        return requested;
-    }
 #if defined(_WIN32)
-    if (update == 2) {
-        const HWND window = FindWindowW(nullptr, L"Elf3D updated title");
-        DWORD owner = 0;
-        if (window != nullptr) {
-            GetWindowThreadProcessId(window, &owner);
-        }
-        if (owner != GetCurrentProcessId()) {
-            return elf3d::Error{elf3d::ErrorCode::invalid_argument,
-                                "Successful update did not apply its copied window title"};
-        }
-    }
+using IconPair = std::array<LRESULT, 2>;
+
+[[nodiscard]] bool both_icons_replaced(const IconPair& current, const IconPair& previous)
+{
+    return current[0] != previous[0] && current[1] != previous[1];
+}
+
+[[nodiscard]] IconPair read_window_icons(const wchar_t* caption)
+{
+    const HWND window = FindWindowW(nullptr, caption);
+    DWORD owner = 0;
+    if (window)
+        GetWindowThreadProcessId(window, &owner);
+    if (owner != GetCurrentProcessId())
+        return {};
+    return {SendMessageW(window, WM_GETICON, ICON_SMALL, 0),
+            SendMessageW(window, WM_GETICON, ICON_BIG, 0)};
+}
 #endif
+
+[[nodiscard]] elf3d::Result<void> request_window_changes(elf3d::ApplicationUpdateContext& context)
+{
+    if (!invalid_title_inputs_rejected(context))
+        return elf3d::Error{elf3d::ErrorCode::invalid_argument,
+                            "Invalid window title was accepted"};
+    char title[] = "Elf3D updated title";
+    auto requested = context.set_window_title(title);
+    title[0] = 'X'; // Neither the title nor icon storage survives the callback.
+    if (!requested)
+        return requested.error();
+
+    std::array<std::uint8_t, 32 * 32 * 4> pixels{};
+    pixels.fill(255);
+    const std::array images{elf3d::WindowIconImage{32, pixels}};
+    if (const auto changed = context.set_window_icon(images); !changed)
+        return changed.error();
+    const std::array invalid{elf3d::WindowIconImage{32, std::span{pixels}.first(4)}};
+    const auto rejected = context.set_window_icon(invalid);
+    if (rejected || rejected.error().code() != elf3d::ErrorCode::invalid_argument ||
+        context.set_window_icon({}))
+        return elf3d::Error{elf3d::ErrorCode::invalid_argument, "Invalid window icon was accepted"};
     return {};
 }
 
@@ -141,7 +158,7 @@ class LifecycleApplication final : public elf3d::Application {
         if (update_count_ >= 3) {
             context.request_exit();
         }
-        return exercise_window_title(context, update_count_);
+        return check_window_changes(context);
     }
 
     [[nodiscard]] elf3d::Result<void>
@@ -176,6 +193,29 @@ class LifecycleApplication final : public elf3d::Application {
     int update_count_ = 0;
     bool statistics_valid_ = true;
     bool require_d24_ = false;
+#if defined(_WIN32)
+    IconPair previous_icons_{};
+#endif
+
+    [[nodiscard]] elf3d::Result<void> check_window_changes(elf3d::ApplicationUpdateContext& context)
+    {
+#if defined(_WIN32)
+        const auto icons = read_window_icons(
+            update_count_ == 1 ? L"Elf3D application lifecycle test" : L"Elf3D updated title");
+        if (!icons[0] || !icons[1])
+            return elf3d::Error{elf3d::ErrorCode::invalid_argument,
+                                "Missing caption or window icon"};
+        if (update_count_ == 2 && !both_icons_replaced(icons, previous_icons_))
+            return elf3d::Error{elf3d::ErrorCode::invalid_argument,
+                                "Window icon pair did not change"};
+        if (update_count_ == 3 && icons != previous_icons_)
+            return elf3d::Error{elf3d::ErrorCode::invalid_argument, "Window icons were reapplied"};
+        previous_icons_ = icons;
+#endif
+        if (update_count_ == 1)
+            return request_window_changes(context);
+        return {};
+    }
 };
 
 class NoCallbackApplication final : public elf3d::Application {
@@ -472,6 +512,15 @@ class CapturedStartupFailureApplication final : public elf3d::Application {
     return options;
 }
 
+[[nodiscard]] elf3d::ApplicationOptions lifecycle_options() noexcept
+{
+    static constexpr std::array<std::uint8_t, 16 * 16 * 4> pixels{20, 120, 240, 255};
+    static constexpr std::array images{elf3d::WindowIconImage{16, pixels}};
+    auto options = hidden_options();
+    options.window_icon = images;
+    return options;
+}
+
 [[nodiscard]] bool environment_cannot_create_context(elf3d::ErrorCode code) noexcept
 {
     return code == elf3d::ErrorCode::graphics_initialization_failed ||
@@ -496,7 +545,7 @@ class CapturedStartupFailureApplication final : public elf3d::Application {
 {
     LifecycleApplication first_lifecycle;
     const elf3d::Result<int> first_result =
-        elf3d::run_application(hidden_options(), first_lifecycle);
+        elf3d::run_application(lifecycle_options(), first_lifecycle);
     if (!first_result) {
         if (environment_cannot_create_context(first_result.error().code())) {
             return 77;
@@ -558,7 +607,7 @@ class CapturedStartupFailureApplication final : public elf3d::Application {
 [[nodiscard]] bool next_lifecycle_is_clean() noexcept
 {
     LifecycleApplication final_lifecycle{true};
-    auto options = hidden_options();
+    auto options = lifecycle_options();
     options.force_d24_depth_buffer = true;
     const elf3d::Result<int> final_result = elf3d::run_application(options, final_lifecycle);
     return final_result && final_result.value() == 0 && final_lifecycle.passed();

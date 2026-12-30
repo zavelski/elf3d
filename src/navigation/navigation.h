@@ -59,6 +59,8 @@ class OrbitNavigationController final {
     [[nodiscard]] NavigationSnapshot snapshot() const noexcept;
 
   private:
+    [[nodiscard]] Result<NavigationUpdate> orient(scene::Storage& scene, EntityId camera,
+                                                  OrbitOrientation orientation);
     struct ScreenAnchorOrbit {
         Float4x4 camera_world;
         float anchor_distance = 0.0F;
@@ -88,6 +90,9 @@ class OrbitNavigationController final {
         bool changed = false;
     };
 
+    [[nodiscard]] Result<NavigationUpdate> move_camera(scene::Storage& scene,
+                                                       const NavigationUpdateRequest& request,
+                                                       const scene::VisibilityFilter& visibility);
     [[nodiscard]] UpdateFrame make_update_frame(const NavigationUpdateRequest& request);
     void update_orbit_activation(const NavigationUpdateRequest& request, UpdateFrame& frame,
                                  bool movement_down) noexcept;

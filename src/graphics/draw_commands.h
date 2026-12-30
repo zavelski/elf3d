@@ -73,6 +73,8 @@ struct DrawIndexedDescription {
     Float3 specular_color_factor{1.0F, 1.0F, 1.0F};
     Color4 highlight_color{1.0F, 0.55F, 0.05F, 1.0F};
     float highlight_strength = 0.0F;
+    float outline_width_pixels = 0;
+    Float3 outline_color;
     // Temporary observers in MaterialTextureSlot order.
     std::span<Texture2D* const> textures;
     std::span<TextureCube* const> environment_cubemaps;
@@ -128,13 +130,14 @@ struct DrawOverlayDescription {
     std::span<const OverlayPointMarker> markers;
 };
 
-// Borrowed for one synchronous submission. A nonzero prefix uses MRT, then
-// the backend composites AO before the ordered optical suffix and its snapshot.
+// Borrowed for one synchronous submission. An opaque prefix can use its own
+// shader. Positive AO strength additionally requests MRT and the AO composite
+// before the sorted optical suffix and its snapshot.
 struct IndexedBatch {
     std::span<StaticMesh* const> meshes;
     std::span<const DrawIndexedDescription> descriptions;
     std::optional<std::size_t> capture_scene_before;
-    std::size_t occlusion_count = 0;
+    std::size_t opaque_count = 0;
     float occlusion_strength = 0;
 };
 } // namespace elf3d::graphics

@@ -61,6 +61,8 @@ void InputCollector::install(GLFWwindow& window) noexcept
 {
     window_ = &window;
     glfwSetWindowUserPointer(window_, this);
+    window_maximized_ = glfwGetWindowAttrib(window_, GLFW_MAXIMIZED) == GLFW_TRUE;
+    glfwSetWindowMaximizeCallback(window_, &InputCollector::maximize_callback);
     glfwSetScrollCallback(window_, &InputCollector::scroll_callback);
     glfwSetDropCallback(window_, &InputCollector::drop_callback);
 }
@@ -211,6 +213,15 @@ void InputCollector::add_dropped_paths(int path_count, const char** paths)
             pending_dropped_files_.emplace_back(path);
         }
     }
+}
+
+void InputCollector::maximize_callback(GLFWwindow* window, int maximized) noexcept
+{
+    // Track maximize/restore events. A minimized window can report a false
+    // GLFW_MAXIMIZED attribute at shutdown even when it restores maximized.
+    auto* collector = static_cast<InputCollector*>(glfwGetWindowUserPointer(window));
+    if (collector != nullptr)
+        collector->window_maximized_ = maximized == GLFW_TRUE;
 }
 
 void InputCollector::scroll_callback(GLFWwindow* window, double x_offset, double y_offset) noexcept

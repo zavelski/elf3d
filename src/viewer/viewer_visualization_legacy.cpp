@@ -169,7 +169,7 @@ bool read_legacy_visualization_preference(VisualizationState& state, std::string
     constexpr std::string_view record = "visualization_preset_v1.";
     if (line.starts_with(active)) {
         if (const auto preset = legacy_preset(line.substr(active.size())))
-            state.active = *preset;
+            state.select(*preset);
         return true;
     }
     if (!line.starts_with(record))

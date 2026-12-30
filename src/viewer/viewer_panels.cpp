@@ -6,6 +6,7 @@
 #include "viewer_viewport.hpp"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <array>
@@ -18,51 +19,97 @@
 namespace elf3d::viewer {
 namespace {
 
-void draw_view_modes(ViewerFrameContext& state, ViewerCommandDispatcher& commands)
-{
-    ImGui::Checkbox("VSync", &state.rendering.vsync_enabled);
-    bool culling = state.rendering.backface_culling_enabled;
-    const auto culling_command = SetBackfaceCullingCommand{!culling};
-    const bool culling_available = viewer_command_enabled(culling_command, commands.capabilities());
-    ImGui::BeginDisabled(!culling_available);
-    if (ImGui::Checkbox("Backface Culling", &culling))
-        commands.emit(SetBackfaceCullingCommand{culling});
-    ImGui::EndDisabled();
-    tooltip(culling_available
-                ? "Respect material sidedness. Disable to display and pick both faces in this view."
-                : viewer_command_disabled_reason(culling_command, commands.capabilities()));
-    constexpr std::array<const char*, 3> scales{{"100%", "50%", "25%"}};
-    int scale = state.rendering.diagnostic_render_scale_percent == 50
-                    ? 1
-                    : (state.rendering.diagnostic_render_scale_percent == 25 ? 2 : 0);
-    if (ImGui::Combo("Render scale", &scale, scales.data(), static_cast<int>(scales.size()))) {
-        state.rendering.diagnostic_render_scale_percent = scale == 1 ? 50 : (scale == 2 ? 25 : 100);
-    }
-}
-
 } // namespace
 
-void build_rendering_panel(ImGuiID dockspace_id, ViewerFrameContext& state, SceneSession& scene,
-                           const Viewport& viewport, ViewerCommandDispatcher& commands)
+namespace {
+bool parameter_label(const char* label)
 {
-    if (!state.shell.show_rendering_panel) {
-        return;
+    const float em = ImGui::GetFontSize();
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float column = std::max({10.5F * em, ImGui::CalcTextSize("Environment intensity").x + em,
+                                   ImGui::CalcTextSize(label).x + em});
+    const float left = ImGui::GetCursorPosX();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    const bool reset = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+    if (available >= column + 8 * em)
+        ImGui::SameLine(left + column);
+    ImGui::SetNextItemWidth(-1);
+    return reset;
+}
+} // namespace
+
+bool parameter_combo(const char* label, int* value, const char* const items[], int count)
+{
+    ImGui::PushID(label);
+    parameter_label(label);
+    const bool edited = ImGui::Combo("##value", value, items, count);
+    ImGui::PopID();
+    return edited;
+}
+
+namespace {
+bool mouse_adjusting()
+{
+    const auto id = ImGui::GetID("##value");
+    return ImGui::GetActiveID() == id && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+           !ImGui::TempInputIsActive(id);
+}
+bool precision_click()
+{
+    const auto& io = ImGui::GetIO();
+    return io.KeyShift && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.KeyCtrl;
+}
+bool hold_slider_position(float& value, ParameterRange range, bool slider)
+{
+    auto* storage = ImGui::GetStateStorage();
+    const auto& io = ImGui::GetIO();
+    const auto fine = ImGui::GetID("precision");
+    if (!mouse_adjusting()) {
+        return slider && precision_click();
     }
-    set_default_dock(state.shell.dock_right_bottom_id != 0 ? state.shell.dock_right_bottom_id
-                                                           : dockspace_id,
-                     state.shell.apply_dock_layout);
-    if (state.shell.focus_rendering_panel) {
-        ImGui::SetNextWindowFocus();
-        state.shell.focus_rendering_panel = false;
+    if (!slider || !(io.KeyShift || storage->GetBool(fine)))
+        return false;
+    const float delta = io.MouseDelta.x * (range.maximum - range.minimum) *
+                        (io.KeyShift ? .1F : 1.F) / std::max(1.F, ImGui::CalcItemWidth());
+    value = std::clamp(value + delta, range.minimum, range.maximum);
+    storage->SetBool(fine, true);
+    return true;
+}
+} // namespace
+
+bool parameter_slider(const char* label, float& value, ParameterRange range, const char* format,
+                      float drag_speed)
+{
+    ImGui::PushID(label);
+    const float before = value;
+    if (parameter_label(label))
+        value = range.initial;
+    tooltip("Double-click the label to reset. Shift for precision, Ctrl+click to type.");
+    const auto& io = ImGui::GetIO();
+    ImGuiSliderFlags flags = ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoSpeedTweaks;
+    // Feed the actual fine value into the native widget before it paints its grab and number.
+    if (hold_slider_position(value, range, drag_speed == 0))
+        flags |= ImGuiSliderFlags_ReadOnly;
+    if (drag_speed > 0) {
+        ImGui::DragFloat("##value", &value, drag_speed * (io.KeyShift ? .1F : 1.F), range.minimum,
+                         range.maximum, format, flags);
+    } else {
+        ImGui::SliderFloat("##value", &value, range.minimum, range.maximum, format, flags);
     }
-    if (begin_panel_window("Rendering", &state.shell.show_rendering_panel,
-                           state.presentation.panel_title_font)) {
-        const ScopedFont panel_font{state.presentation.panel_content_font};
-        build_mode_options(state, state.rendering.visualization.active);
-        build_camera_evidence(state, scene, viewport);
-        draw_view_modes(state, commands);
+    // SliderFloat and DragFloat both restore their activation value on Escape.
+    if (ImGui::IsItemActivated())
+        ImGui::GetStateStorage()->SetBool(ImGui::GetID("precision"), io.KeyShift && !io.KeyCtrl);
+    ImGui::PopID();
+    return before != value;
+}
+
+void build_view_settings(ViewerFrameContext& state, ViewerCommandDispatcher&)
+{
+    if (ImGui::Button("Graphics options...")) {
+        state.shell.show_options = true;
+        ImGui::CloseCurrentPopup();
     }
-    ImGui::End();
 }
 
 [[nodiscard]] float radians_to_degrees(float radians) noexcept
@@ -85,51 +132,57 @@ void build_rendering_panel(ImGuiID dockspace_id, ViewerFrameContext& state, Scen
     return "None";
 }
 
-void build_navigation_settings_window(ImGuiID dockspace_id, ViewerFrameContext& state,
-                                      elf3d::Viewport& engine_viewport)
+void build_tool_display_settings(ViewerFrameContext& state, ViewerTool tool)
 {
-    if (!state.shell.show_navigation_settings) {
-        return;
+    auto& display = state.shell.display_for(tool);
+    for (std::size_t i = 0; i < corner_names.size(); ++i) {
+        const auto corner = static_cast<ViewCorner>(i);
+        int current = static_cast<int>(display.widget_at(corner));
+        if (parameter_combo(corner_names[i], &current, widget_names.data(),
+                            static_cast<int>(widget_names.size())))
+            display.place(corner, static_cast<CornerWidget>(current));
     }
-    set_default_dock(state.shell.dock_right_bottom_id != 0 ? state.shell.dock_right_bottom_id
-                                                           : dockspace_id,
-                     state.shell.apply_dock_layout);
-    if (begin_panel_window("Navigation Settings", &state.shell.show_navigation_settings,
-                           state.presentation.panel_title_font)) {
-        const ScopedFont panel_font{state.presentation.panel_content_font};
-        bool enabled = engine_viewport.navigation_enabled();
-        if (ImGui::Checkbox("Enable Navigation", &enabled)) {
-            engine_viewport.set_navigation_enabled(enabled);
-        }
+    ImGui::TextWrapped("Right-click a corner in the 3D view to change its widget.");
+    ImGui::Checkbox("Show orbit center", &display.show_pivot);
+}
 
-        elf3d::OrbitNavigationSettings settings = engine_viewport.navigation_settings();
-        bool settings_changed = false;
-        settings_changed |= ImGui::DragFloat("Orbit sensitivity", &settings.orbit_sensitivity,
-                                             0.0001F, 0.0F, 0.05F, "%.4f");
-        settings_changed |= ImGui::DragFloat("Pan sensitivity", &settings.pan_sensitivity, 0.01F,
-                                             0.0F, 10.0F, "%.2f");
-        settings_changed |= ImGui::DragFloat("Zoom sensitivity", &settings.zoom_sensitivity, 0.005F,
-                                             0.0F, 1.0F, "%.3f");
-        settings_changed |=
-            ImGui::Checkbox("Invert vertical orbit", &settings.invert_vertical_orbit);
-        settings_changed |=
-            ImGui::Checkbox("Focus-depth orbit anchor", &settings.focus_depth_anchor_enabled);
-        if (settings_changed) {
-            const elf3d::Result<void> settings_result =
-                engine_viewport.set_navigation_settings(settings);
-            if (!settings_result) {
-                set_viewport_error(state, settings_result.error());
-            }
-        }
-        if (ImGui::Button("Reset Navigation Settings")) {
-            const elf3d::Result<void> settings_result =
-                engine_viewport.set_navigation_settings(elf3d::OrbitNavigationSettings{});
-            if (!settings_result) {
-                set_viewport_error(state, settings_result.error());
-            }
-        }
+void build_navigation_settings(ViewerFrameContext& state, Viewport& viewport, ViewerTool tool,
+                               ViewerTool active)
+{
+    auto& shell = state.shell;
+    auto& display = shell.display_for(tool);
+    const bool secondary = tool != ViewerTool::navigation;
+    bool changed = false;
+    bool linked = display.linked;
+    if (secondary && ImGui::Checkbox("Use Navigation Mode settings", &linked)) {
+        display.link(linked, shell.tool_displays.navigation.tuning);
+        changed = true;
+    }
+    auto& settings = shell.tuning_for(tool);
+    ImGui::BeginDisabled(secondary && display.linked);
+    changed |= ImGui::Checkbox("Enable Navigation", &settings.enabled);
+    changed |=
+        parameter_slider("Orbit sensitivity", settings.orbit, {0, .05F, .0025F}, "%.4f", .0001F);
+    changed |= parameter_slider("Pan sensitivity", settings.pan, {0, 10, 1}, "%.2f", .01F);
+    changed |= parameter_slider("Zoom sensitivity", settings.zoom, {0, 1, .12F}, "%.3f", .005F);
+    changed |= ImGui::Checkbox("Invert vertical orbit", &settings.invert);
+    changed |= ImGui::Checkbox("Focus-depth orbit anchor", &settings.anchor);
+    if (ImGui::Button("Reset Navigation Settings")) {
+        settings = {};
+        changed = true;
+    }
+    ImGui::EndDisabled();
+    if (changed && (tool == active || &settings == &shell.tuning_for(active))) {
+        if (const auto result = apply_tool_navigation(shell, viewport, active); !result)
+            set_viewport_error(state, result.error());
+    }
+}
 
-        ImGui::Separator();
+void build_additional_diagnostics(ViewerFrameContext& state, const SceneSession& scene,
+                                  const Viewport& engine_viewport)
+{
+    build_camera_evidence(state, scene, engine_viewport);
+    if (ImGui::CollapsingHeader("Navigation")) {
         const std::optional<elf3d::NavigationSnapshot> snapshot =
             engine_viewport.navigation_snapshot();
         if (!snapshot.has_value()) {
@@ -143,7 +196,6 @@ void build_navigation_settings_window(ImGuiID dockspace_id, ViewerFrameContext& 
             ImGui::Text("Interaction: %s", interaction_mode_name(snapshot->interaction_mode));
         }
     }
-    ImGui::End();
 }
 
 [[nodiscard]] std::string entity_label(const SceneSession& scene, elf3d::EntityId entity)
@@ -173,16 +225,15 @@ void build_selection_settings(ViewerFrameContext& state, elf3d::Viewport& viewpo
         }
     }
     SelectionToolSettings settings = selection.settings();
-    bool changed = ImGui::DragFloat("Click threshold", &settings.click_drag_threshold_pixels, 0.1F,
-                                    0.0F, 32.0F, "%.1f px");
+    bool changed = parameter_slider("Click threshold", settings.click_drag_threshold_pixels,
+                                    {0, 32, 4}, "%.1f px", .1F);
     std::array<float, 4> color{settings.highlight_color.red, settings.highlight_color.green,
                                settings.highlight_color.blue, settings.highlight_color.alpha};
     if (ImGui::ColorEdit4("Highlight color", color.data(), ImGuiColorEditFlags_NoInputs)) {
         settings.highlight_color = {color[0], color[1], color[2], color[3]};
         changed = true;
     }
-    changed |=
-        ImGui::SliderFloat("Highlight strength", &settings.highlight_strength, 0.0F, 1.0F, "%.2f");
+    changed |= parameter_slider("Highlight strength", settings.highlight_strength, {0, 1, .45F});
     if (!changed) {
         return;
     }
@@ -287,16 +338,8 @@ void draw_properties_selection(ViewerFrameContext& state, const SceneSession& sc
     }
 }
 
-void draw_properties_settings(ViewerFrameContext& state, Viewport& viewport,
-                              SelectionTool& selection)
+void draw_properties_settings(ViewerFrameContext& state, Viewport& viewport)
 {
-    if (state.shell.expand_selection_settings) {
-        ImGui::SetNextItemOpen(true);
-        state.shell.expand_selection_settings = false;
-    }
-    if (ImGui::CollapsingHeader("Selection Settings")) {
-        build_selection_settings(state, viewport, selection);
-    }
     if (ImGui::CollapsingHeader("Picking Diagnostics")) {
         draw_picking_statistics(state, viewport);
     }
@@ -315,7 +358,7 @@ void build_selection_panel(ImGuiID dockspace_id, const SelectionActionContext& c
         const ScopedFont panel_font{state.presentation.panel_content_font};
         draw_selection_action_buttons(context);
         draw_properties_selection(state, context.scene, context.viewport, context.selection);
-        draw_properties_settings(state, context.viewport, context.selection);
+        draw_properties_settings(state, context.viewport);
     }
     ImGui::End();
 }
@@ -338,19 +381,6 @@ void draw_measurement_point(const char* label, const SceneSession& scene,
                 point->world_normal.z);
 }
 
-void build_measurement_tool_selector(ToolCoordinator& tools)
-{
-    const ViewerTool active_tool = tools.active_tool();
-    ImGui::Text("Active tool: %s", tool_name(active_tool));
-    if (ImGui::RadioButton("Select", active_tool == ViewerTool::selection)) {
-        tools.activate(ViewerTool::selection);
-    }
-    ImGui::SameLine();
-    if (ImGui::RadioButton("Measure Distance", active_tool == ViewerTool::distance_measurement)) {
-        tools.activate(ViewerTool::distance_measurement);
-    }
-}
-
 [[nodiscard]] DistanceMeasurementSettings edit_measurement_settings(ViewerFrameContext& state,
                                                                     MeasurementTool& measurement)
 {
@@ -359,16 +389,16 @@ void build_measurement_tool_selector(ToolCoordinator& tools)
     const char* unit_names[] = {"Automatic metric", "Meters", "Centimeters",
                                 "Millimeters",      "Feet",   "Inches"};
     int unit_index = static_cast<int>(settings.display_unit);
-    if (ImGui::Combo("Display unit", &unit_index, unit_names,
-                     static_cast<int>(std::size(unit_names)))) {
+    if (parameter_combo("Display unit", &unit_index, unit_names,
+                        static_cast<int>(std::size(unit_names)))) {
         settings.display_unit = static_cast<LengthDisplayUnit>(unit_index);
         changed = true;
     }
 
     const char* depth_names[] = {"Depth tested", "Always visible"};
     int depth_index = static_cast<int>(settings.depth_mode);
-    if (ImGui::Combo("Overlay depth", &depth_index, depth_names,
-                     static_cast<int>(std::size(depth_names)))) {
+    if (parameter_combo("Overlay depth", &depth_index, depth_names,
+                        static_cast<int>(std::size(depth_names)))) {
         settings.depth_mode = static_cast<elf3d::OverlayDepthMode>(depth_index);
         changed = true;
     }
@@ -394,10 +424,10 @@ void build_measurement_tool_selector(ToolCoordinator& tools)
         settings.second_point_color = {second[0], second[1], second[2], second[3]};
         changed = true;
     }
-    changed |= ImGui::DragFloat("Line thickness", &settings.line_thickness_pixels, 0.1F, 0.5F,
-                                16.0F, "%.1f px");
-    changed |= ImGui::DragFloat("Marker radius", &settings.marker_radius_pixels, 0.1F, 1.0F, 32.0F,
-                                "%.1f px");
+    changed |= parameter_slider("Line thickness", settings.line_thickness_pixels, {.5F, 16, 2},
+                                "%.1f px", .1F);
+    changed |= parameter_slider("Marker radius", settings.marker_radius_pixels, {1, 32, 6},
+                                "%.1f px", .1F);
     if (changed) {
         const elf3d::Result<void> result = measurement.set_settings(settings);
         if (!result) {
@@ -413,29 +443,80 @@ void build_measurement_tool_selector(ToolCoordinator& tools)
            measurement.preview_point.has_value();
 }
 
+namespace {
+void offer_pin(ToolCoordinator& tools, const DistanceMeasurementSnapshot& measurement)
+{
+    if (measurement.second_point) {
+        ImGui::SameLine();
+        ImGui::BeginDisabled(tools.measurement().pin_count() >= measurement_pin_limit ||
+                             tools.measurement().moving());
+        if (ImGui::SmallButton("Pin measurement"))
+            (void)tools.measurement().pin();
+        ImGui::EndDisabled();
+    }
+}
+
+void draw_measurement_result(ToolCoordinator& tools, const DistanceMeasurementSnapshot& measurement,
+                             LengthDisplayUnit unit)
+{
+    if (measurement.first_point && (measurement.second_point || measurement.preview_point)) {
+        const auto meters = measurement.second_point ? measurement.distance_meters
+                                                     : measurement.preview_distance_meters;
+        const auto result = format_distance(meters, unit);
+        ImGui::PushFont(nullptr, ImGui::GetFontSize() * 1.35F);
+        ImGui::TextUnformatted(result.c_str());
+        ImGui::PopFont();
+        if (ImGui::SmallButton("Copy"))
+            ImGui::SetClipboardText(result.c_str());
+        offer_pin(tools, measurement);
+        const auto a = measurement.first_point->world_position;
+        const auto b =
+            (measurement.second_point ? measurement.second_point : measurement.preview_point)
+                ->world_position;
+        ImGui::TextWrapped("X  %s     Y  %s     Z  %s", format_distance(b.x - a.x, unit).c_str(),
+                           format_distance(b.y - a.y, unit).c_str(),
+                           format_distance(b.z - a.z, unit).c_str());
+        if (!measurement.anchors_currently_visible)
+            ImGui::TextWrapped("Measurement hidden with its geometry.");
+    } else
+        ImGui::TextWrapped("%s", measurement.first_point ? "Pick point B on a visible surface."
+                                                         : "Pick point A on a visible surface.");
+}
+void draw_pins(const SceneSession& scene, Viewport& viewport, ToolCoordinator& tools,
+               LengthDisplayUnit unit)
+{
+    auto& tool = tools.measurement();
+    if (tool.pin_count())
+        ImGui::SeparatorText("Pinned");
+    for (std::size_t i = 0; i < tool.pin_count(); ++i) {
+        const auto pin = tool.pinned(*scene.scene, viewport, i);
+        ImGui::PushID(static_cast<int>(i));
+        if (ImGui::SmallButton("Remove")) {
+            tool.remove_pin(i);
+            ImGui::PopID();
+            break;
+        }
+        ImGui::SameLine();
+        const auto label = pin.first_point ? format_distance(pin.distance_meters, unit)
+                                           : std::string{"Unavailable"};
+        if (ImGui::Selectable(label.c_str()) && pin.first_point)
+            ImGui::SetClipboardText(label.c_str());
+        ImGui::PopID();
+    }
+}
+} // namespace
 void draw_measurement_snapshot(const SceneSession& scene, elf3d::Viewport& viewport,
                                ToolCoordinator& tools, LengthDisplayUnit unit)
 {
     const DistanceMeasurementSnapshot measurement = tools.measurement().snapshot(
         *scene.scene, viewport, tools.active_tool() == ViewerTool::distance_measurement);
-    ImGui::Text("State: %s", measurement_state_name(measurement.state));
-    if (measurement.state == DistanceMeasurementState::empty ||
-        measurement.state == DistanceMeasurementState::awaiting_first_point) {
-        ImGui::TextUnformatted("Click a visible surface to set the first point.");
+    draw_measurement_result(tools, measurement, unit);
+    draw_pins(scene, viewport, tools, unit);
+    if (ImGui::CollapsingHeader("Anchor details")) {
+        draw_measurement_point("A", scene, measurement.first_point);
+        draw_measurement_point("B", scene, measurement.second_point);
+        draw_measurement_point("Preview", scene, measurement.preview_point);
     }
-
-    draw_measurement_point("First point", scene, measurement.first_point);
-    draw_measurement_point("Second point", scene, measurement.second_point);
-    draw_measurement_point("Preview point", scene, measurement.preview_point);
-    if (measurement.state == DistanceMeasurementState::complete) {
-        ImGui::Text("Distance: %.8g m", measurement.distance_meters);
-        ImGui::Text("Display: %s", format_distance(measurement.distance_meters, unit).c_str());
-    } else if (measurement.preview_point.has_value()) {
-        ImGui::Text("Preview distance: %.8g m", measurement.preview_distance_meters);
-        ImGui::Text("Display: %s",
-                    format_distance(measurement.preview_distance_meters, unit).c_str());
-    }
-    ImGui::Text("Anchors visible: %s", measurement.anchors_currently_visible ? "yes" : "no");
     if (measurement.diagnostic.has_value()) {
         ImGui::TextWrapped("Diagnostic: %s", measurement.diagnostic->message());
     }
@@ -447,7 +528,9 @@ void draw_measurement_snapshot(const SceneSession& scene, elf3d::Viewport& viewp
         tools.measurement().cancel_incomplete();
     }
     ImGui::EndDisabled();
-    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x >
+        ImGui::CalcTextSize("Cancel Current  Clear Measurement").x + ImGui::GetFontSize())
+        ImGui::SameLine();
     ImGui::BeginDisabled(!present);
     if (ImGui::Button("Clear Measurement")) {
         tools.measurement().clear();
@@ -479,14 +562,10 @@ void build_measurement_panel(ImGuiID dockspace_id, ViewerFrameContext& state,
     if (begin_panel_window("Measurement", &state.shell.show_measurement_panel,
                            state.presentation.panel_title_font)) {
         const ScopedFont panel_font{state.presentation.panel_content_font};
-        build_measurement_tool_selector(tools);
-        const DistanceMeasurementSettings settings =
-            edit_measurement_settings(state, tools.measurement());
-        ImGui::Separator();
-        draw_measurement_snapshot(scene, engine_viewport, tools, settings.display_unit);
-
-        ImGui::Separator();
-        draw_measurement_statistics(tools.measurement());
+        draw_measurement_snapshot(scene, engine_viewport, tools,
+                                  tools.measurement().settings().display_unit);
+        if (ImGui::CollapsingHeader("Diagnostics"))
+            draw_measurement_statistics(tools.measurement());
     }
     ImGui::End();
 }

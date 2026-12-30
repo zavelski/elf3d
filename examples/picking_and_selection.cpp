@@ -1,4 +1,5 @@
 #include <elf3d/elf3d.h>
+#include <numbers>
 #include <span>
 
 namespace elf3d_examples {
@@ -63,6 +64,26 @@ render_selected_roots(elf3d::Viewport& viewport, const elf3d::Scene& scene, elf3
     elf3d::ViewportRenderOptions options;
     options.entity_selection_highlight = elf3d::SelectionHighlight{{1, 0.55F, 0.05F, 1}, 0.45F};
     return viewport.render(scene, camera, options);
+}
+
+// A transient preview leaves persistent selection untouched.
+[[nodiscard]] elf3d::Result<void> preview_hit(elf3d::Viewport& viewport, const elf3d::Scene& scene,
+                                              elf3d::EntityId camera,
+                                              const elf3d::PickHit& hit) noexcept
+{
+    elf3d::ViewportRenderOptions options;
+    options.outline = elf3d::ViewportOutline{hit.entity};
+    return viewport.render(scene, camera, options);
+}
+
+// Y up, looking from above, with -Z at the top of the image.
+[[nodiscard]] elf3d::Result<void> look_down(elf3d::Viewport& viewport, elf3d::Scene& scene,
+                                            elf3d::EntityId camera) noexcept
+{
+    constexpr auto pi = std::numbers::pi_v<float>;
+    elf3d::NavigationInput input;
+    input.orientation = elf3d::OrbitOrientation{pi, -pi * .5F};
+    return viewport.update_navigation(scene, camera, input);
 }
 
 // This setting belongs to the view. Subsequent picks and navigation depth see
